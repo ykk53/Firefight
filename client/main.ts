@@ -35,8 +35,9 @@ function store(storage: Storage, key: string, value: unknown) {
 let session = readStored<Session>(window.sessionStorage, sessionKey);
 const savedSettings = readStored<Partial<UISettings>>(window.localStorage, settingsKey);
 let settings: UISettings = { ...defaultSettings, ...savedSettings };
-let inferredTouch = navigator.maxTouchPoints > 0 &&
+const touchDevice = navigator.maxTouchPoints > 0 &&
   (matchMedia('(pointer: coarse)').matches || matchMedia('(hover: none)').matches);
+let inferredTouch = touchDevice;
 let touch = chooseTouch();
 if (!savedSettings?.fps) settings.fps = touch ? 30 : 60;
 if (!savedSettings?.quality) settings.quality = touch ? 'low' : 'high';
@@ -135,7 +136,7 @@ async function ensureView() {
   if (view) return true;
   try {
     const { ArenaView } = await import('./arena-view');
-    view = new ArenaView(ui.canvas);
+    view = new ArenaView(ui.canvas, touchDevice);
     view.setQuality(settings.quality);
     return true;
   } catch (error) {

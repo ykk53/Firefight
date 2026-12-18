@@ -281,6 +281,17 @@ export class GameUI {
     this.touchLayout = new TouchLayoutEditor(node('touch-layout-editor'), node('touch-controls'), app);
 
     const onClick = (id: string, callback: () => void) => this.elements[id].addEventListener('click', callback);
+    const onTouchPress = (id: string, callback: () => void) => {
+      this.elements[id].addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        callback();
+      });
+      this.elements[id].addEventListener('click', (event) => {
+        // Keyboard and assistive activation use click with no pointer press.
+        if (event.detail === 0) callback();
+      });
+    };
     const inviteInput = node<HTMLInputElement>('invite-code');
     inviteInput.addEventListener('input', () => {
       inviteInput.value = inviteInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -304,8 +315,8 @@ export class GameUI {
     onClick('close-settings', () => this.toggleMenu(false));
     onClick('settings-touch-layout', () => this.touchLayout.open());
     onClick('copy-code', () => void this.copyCode());
-    onClick('touch-reload', () => actions.reload());
-    onClick('touch-weapon', () => actions.weapon());
+    onTouchPress('touch-reload', () => actions.reload());
+    onTouchPress('touch-weapon', () => actions.weapon());
     onClick('rifle-slot', () => actions.weapon('rifle'));
     onClick('knife-slot', () => actions.weapon('knife'));
     for (const id of ['practice-tuning', 'settings-practice-tuning']) onClick(id, () => actions.practicePanel?.(true));

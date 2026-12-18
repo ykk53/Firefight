@@ -969,8 +969,8 @@ export class ArenaView {
   private opponentRecoil = 0;
   private fall = 0;
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', alpha: false });
+  constructor(private readonly canvas: HTMLCanvasElement, private readonly touchDevice: boolean) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: touchDevice, powerPreference: 'high-performance', alpha: false });
     this.renderer.autoClear = false;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.26;
@@ -1177,7 +1177,8 @@ export class ArenaView {
     this.height = h;
     if (w < 2 || h < 2) return;
     const dpr = window.devicePixelRatio || 1;
-    const scale = this.quality === 'high' ? Math.min(dpr, 1.35) : Math.min(dpr * .76, 1);
+    const highPixelRatioCap = this.touchDevice ? 2 : 1.35;
+    const scale = this.quality === 'high' ? Math.min(dpr, highPixelRatioCap) : Math.min(dpr * .76, 1);
     this.renderer.setPixelRatio(scale);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = this.weaponCamera.aspect = w / h;

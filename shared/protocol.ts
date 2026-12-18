@@ -1,0 +1,84 @@
+export const TICK_RATE = 30;
+export const TICK_SECONDS = 1 / TICK_RATE;
+export const EYE_HEIGHT = 1.58;
+
+export type Weapon = 'rifle' | 'knife';
+export type Phase = 'waiting' | 'countdown' | 'playing' | 'roundEnd' | 'result' | 'paused';
+export type HitZone = 'head' | 'chest' | 'abdomen' | 'limbs';
+export type Vector = { x: number; y: number; z: number };
+export type PlayerMotion = { x: number; z: number; vx: number; vz: number; yaw: number; pitch: number };
+
+export type PlayerInput = {
+  seq: number;
+  roundId: number;
+  moveX: number;
+  moveZ: number;
+  yaw: number;
+  pitch: number;
+  fire: boolean;
+  reload: boolean;
+  weapon: Weapon;
+};
+
+export type PlayerView = PlayerMotion & {
+  id: string;
+  slot: 0 | 1;
+  hp: number;
+  score: number;
+  ammo: number;
+  reserve: number;
+  weapon: Weapon;
+  ready: boolean;
+  connected: boolean;
+  ack: number;
+  reloading: boolean;
+};
+
+export type Snapshot = {
+  type: 'snapshot';
+  phase: Phase;
+  roundId: number;
+  round: number;
+  remainingMs: number;
+  targetScore: number;
+  winner: string | null;
+  roundWinner: string | null;
+  players: PlayerView[];
+};
+
+export type ShotEvent = {
+  type: 'shot';
+  roundId: number;
+  playerId: string;
+  projectileId: number;
+  weapon: Weapon;
+  origin: Vector;
+  direction: Vector;
+  speed: number;
+  range: number;
+};
+
+export type ImpactEvent = {
+  type: 'impact';
+  roundId: number;
+  projectileId: number;
+  playerId: string;
+  targetId: string | null;
+  point: Vector;
+  zone: HitZone | null;
+};
+
+export type ClientMessage =
+  | { type: 'create' }
+  | { type: 'join'; code: string }
+  | { type: 'reconnect'; code: string; token: string }
+  | { type: 'ready'; ready: boolean }
+  | { type: 'leave' }
+  | { type: 'input'; input: PlayerInput };
+
+export type ServerMessage =
+  | { type: 'joined'; code: string; playerId: string; token: string }
+  | { type: 'error'; message: string }
+  | Snapshot
+  | ShotEvent
+  | ImpactEvent;

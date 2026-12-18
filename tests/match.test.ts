@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { WebSocket } from 'ws';
+import type { ClientMessage, PlayerInput, ServerMessage } from '../shared/protocol';
+
+type Message<T extends ServerMessage['type']> = Extract<ServerMessage, { type: T }>;
+
+async function eventually<T>(get: () => T | undefined, failure: () => string, limit = 6000): Promise<T> {
+  const stop = performance.now() + limit;
+  do {
+    const value = get();
+    if (value !== undefined) return value;
+    await delay(10);
+  } while (performance.now() < stop);
+  throw new Error(failure());
+}
+
+class Peer {
+  private messages: ServerMessage[] = [];
+  private sequence = 0;
+
+  constructor(readonly socket: WebSocket) {
+    socket.on('message', (raw) => { this.messages.push(JSON.parse(raw.toString()) as ServerMessage); });
+    socket.on('error', () => {});
+  }
+
+  send(message: ClientMessage): void {
+    this.socket.send(JSON.stringify(message));
+  }
+
+  input(roundId: number, values: Partial<PlayerInput> = {}): void {
+    this.send({
+      type: 'input',
+      input: {
+        seq: ++this.sequence, roundId, moveX: 0, moveZ: 0, yaw: 0, pitch: 0,
+        weapon: 'rifle', fire: false, reload: false, ...values,
+      },
+    });
+  }
+
+  receive<T extends ServerMessage['type']>(
+    type: T, predicate: (message: Message<T>) => boolean = () => true,
+  ): Promise<Message<T>> {
+    return eventually(
+      () => {
+        const index = this.messages.findIndex((message) => message.type === type && predicate(message as Message<T>));
+        if (index >= 0) return this.messages.splice(index, 1)[0] as Message<T>;
+      },
+      () => {
+        const snapshot = this.messages.filter((message) => message.type === 'snapshot').at(-1);
+        return `No matching ${type}. Last state: ${JSON.stringify(snapshot)}`;
+      },
+    );
+  }
+}
+
+test('invite, authoritative firefight, result, rematch, and reconnect', { timeout: 25000 }, async (t) => {
+  const child = spawn(process.execPath, ['--import', 'tsx', 'server/index.ts'], {
+    cwd: fileURLToPath(new URL('../', import.meta.url)),
+    env: { ...process.env, PORT: '0', HOST: '127.0.0.1', FIREFIGHT_WIN_SCORE: '1', FIREFIGHT_COUNTDOWN_MS: '150' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = once(child, 'exit');
+    child.kill();
+    await exited;
+  });
+  let output = '';
+  child.stdout.on('data', (part) => { output += String(part); });
+  child.stderr.on('data', (part) => { output += String(part); });
+  const port = await eventually(() => /listening on port (\d+)/.exec(output)?.[1], () => output || 'Server did not start');
+  const base = `127.0.0.1:${port}`;
+  assert.deepEqual(await fetch(`http://${base}/healthz`).then((response) => response.json()), { status: 'ok' });
+
+  async function connect(): Promise<Peer> {
+    const socket = new WebSocket(`ws://${base}/ws`, { origin: `http://${base}` });
+    t.after(() => socket.terminate());
+    const peer = new Peer(socket);
+    await once(socket, 'open');
+    return peer;
+  }
+
+  const a = await connect();
+  const b = await connect();
+  const stranger = await connect();
+
+  stranger.send({ type: 'join', code: 'BADABC' });
+  assert.match((await stranger.receive('error')).message, /邀请码/);
+  a.send({ type: 'create' });
+  const first = await a.receive('joined');
+  assert.match(first.code, /^[A-Z2-9]{6}$/);
+  b.send({ type: 'join', code: first.code.toLowerCase() });
+  const second = await b.receive('joined');
+  assert.equal(second.code, first.code);
+  assert.notEqual(second.playerId, first.playerId);
+  stranger.send({ type: 'join', code: first.code });
+  assert.match((await stranger.receive('error')).message, /房间已满/);
+  await a.receive('snapshot', ({ phase, players }) => phase === 'waiting' && players.length === 2);
+  a.send({ type: 'ready', ready: true });
+  b.send({ type: 'ready', ready: true });
+  const playing = await a.receive('snapshot', ({ phase }) => phase === 'playing');
+  const roundId = playing.roundId;
+  assert.deepEqual(playing.players.map(({ hp, score }) => [hp, score]), [[100, 0], [100, 0]]);
+
+  a.input(roundId, { fire: true });
+  const covered = await a.receive('shot', (message) => message.playerId === first.playerId);
+  a.input(roundId);
+  const wall = await a.receive('impact', ({ projectileId }) => projectileId === covered.projectileId);
+  assert.equal(wall.targetId, null);
+  assert.equal(wall.zone, null);
+
+  // Move both players into the same side corridor to get a clear in-game shot.
+  const strafe = setInterval(() => {
+    a.input(roundId, { moveX: 1 });
+    b.input(roundId, { moveX: -1, yaw: Math.PI });
+  }, 33);
+  try {
+    await a.receive('snapshot', ({ players }) => players.every(({ x }) => x >= 6.5));
+  } finally {
+    clearInterval(strafe);
+    a.input(roundId);
+    b.input(roundId, { yaw: Math.PI });
+  }
+  const positioned = await a.receive('snapshot', ({ players }) =>
+    players.every(({ x, vx }) => x >= 6.5 && Math.abs(vx) < 0.01));
+  const shooter = positioned.players.find(({ id }) => id === first.playerId)!;
+  const opponent = positioned.players.find(({ id }) => id === second.playerId)!;
+  assert.equal(opponent.hp, 100);
+  const yaw = Math.atan2(shooter.x - opponent.x, shooter.z - opponent.z);
+  a.input(roundId, { fire: true, yaw });
+  const hit = await a.receive('impact', ({ targetId }) => targetId === second.playerId);
+  assert.equal(hit.zone, 'head');
+  const finished = await b.receive('snapshot', ({ phase }) => phase === 'result');
+  assert.equal(finished.winner, first.playerId);
+  assert.deepEqual(finished.players.map(({ hp, score }) => [hp, score]), [[100, 1], [0, 0]]);
+
+  a.send({ type: 'ready', ready: true });
+  b.send({ type: 'ready', ready: true });
+  const rematch = await a.receive('snapshot', ({ phase, roundId: id }) => phase === 'playing' && id > roundId);
+  assert.equal(rematch.round, 1);
+  assert.deepEqual(rematch.players.map(({ hp, score }) => [hp, score]), [[100, 0], [100, 0]]);
+
+  b.socket.terminate();
+  await a.receive('snapshot', ({ phase }) => phase === 'paused');
+  const returning = await connect();
+  returning.send({ type: 'reconnect', code: first.code, token: second.token });
+  assert.equal((await returning.receive('joined')).playerId, second.playerId);
+  const resumed = await a.receive('snapshot', ({ phase, roundId: id }) => phase === 'playing' && id > rematch.roundId);
+  assert.equal(resumed.round, 1);
+  returning.send({ type: 'leave' });
+  const forfeit = await a.receive('snapshot', ({ phase, roundId: id }) => phase === 'result' && id === resumed.roundId);
+  assert.equal(forfeit.winner, first.playerId);
+});

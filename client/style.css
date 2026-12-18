@@ -330,14 +330,14 @@ button, .touch-controls { -webkit-tap-highlight-color: transparent; }
 .weapon-readout { margin-inline-start: auto; text-align: right; }
 #hud-reserve { font-size: .9rem; color: #c8ceca; font-weight: 650; }
 
-.crosshair { position: absolute; top: 50%; left: 50%; opacity: var(--crosshair-opacity); }
+.crosshair { --aim-gap: max(var(--crosshair-gap), var(--crosshair-spread, 0px)); position: absolute; top: 50%; left: 50%; opacity: var(--crosshair-opacity); }
 .crosshair i { position: absolute; display: block; background: var(--crosshair-color); box-shadow: var(--crosshair-outline); }
 .crosshair i:nth-child(1), .crosshair i:nth-child(2) { top: calc(var(--crosshair-thickness) / -2); width: var(--crosshair-size); height: var(--crosshair-thickness); }
-.crosshair i:nth-child(1) { left: var(--crosshair-gap); }
-.crosshair i:nth-child(2) { right: var(--crosshair-gap); }
+.crosshair i:nth-child(1) { left: var(--aim-gap); }
+.crosshair i:nth-child(2) { right: var(--aim-gap); }
 .crosshair i:nth-child(3), .crosshair i:nth-child(4) { left: calc(var(--crosshair-thickness) / -2); height: var(--crosshair-size); width: var(--crosshair-thickness); }
-.crosshair i:nth-child(3) { top: var(--crosshair-gap); }
-.crosshair i:nth-child(4) { bottom: var(--crosshair-gap); }
+.crosshair i:nth-child(3) { top: var(--aim-gap); }
+.crosshair i:nth-child(4) { bottom: var(--aim-gap); }
 .hitmarker { opacity: 0; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: var(--accent-light); font-size: 2.2rem; text-shadow: 0 0 4px #1c1714; transition: opacity 110ms; }
 .hitmarker.visible { opacity: 1; }
 

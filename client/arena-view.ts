@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { obstacles, type ArenaObstacle } from '../shared/arena';
-import { EYE_HEIGHT, type ImpactEvent, type PlayerView, type ShotEvent, type Weapon } from '../shared/protocol';
+import { recoverRecoil, rifleSpread } from '../shared/combat';
+import { EYE_HEIGHT, type AimOffset, type ImpactEvent, type PlayerView, type ShotEvent, type Weapon } from '../shared/protocol';
 import { rangeBoards, rangeDummies, rangeWalls } from '../shared/range';
 
 type Material = THREE.MeshStandardMaterial;
@@ -650,6 +651,7 @@ export class ArenaView {
   private elapsed = 0;
   private recoil = 0;
   private recoilScale = 1;
+  private rifleKick: { offset: AimOffset; firedAt: number } | null = null;
   private flashTime = 0;
   private opponentRecoil = 0;
   private fall = 0;
@@ -730,7 +732,9 @@ export class ArenaView {
   }
 
   setRecoilScale(scale: number): void {
-    this.recoilScale = Number.isFinite(scale) ? THREE.MathUtils.clamp(scale, 0, 3) : 1;
+    const next = Number.isFinite(scale) ? THREE.MathUtils.clamp(scale, 0, 3) : 1;
+    if (next !== this.recoilScale) this.rifleKick = null;
+    this.recoilScale = next;
   }
 
   cueLocalFire(weapon: Weapon): void {
@@ -738,9 +742,10 @@ export class ArenaView {
     if (weapon === 'rifle') this.flashTime = .075;
   }
 
-  shot(event: ShotEvent, local: boolean): void {
+  shot(event: ShotEvent, local: boolean, now = performance.now()): void {
     if (!local) this.opponentRecoil = 1;
     if (event.weapon !== 'rifle') return;
+    if (local && event.recoil) this.rifleKick = { offset: event.recoil, firedAt: now };
     const direction = new THREE.Vector3(event.direction.x, event.direction.y, event.direction.z);
     const position = new THREE.Vector3(event.origin.x, event.origin.y, event.origin.z);
     const mesh = new THREE.Mesh(this.tracerGeometry, this.tracerMaterial);
@@ -774,6 +779,7 @@ export class ArenaView {
     for (const spark of this.sparks) this.removeSpark(spark);
     this.sparks.length = 0;
     this.recoil = 0;
+    this.rifleKick = null;
     this.flashTime = 0;
     this.opponentRecoil = 0;
     this.fall = 0;
@@ -783,7 +789,7 @@ export class ArenaView {
     }
   }
 
-  render(local: PlayerView | null, opponent: PlayerView | null, dt: number, rangeActors: readonly PlayerView[] = []): void {
+  render(local: PlayerView | null, opponent: PlayerView | null, dt: number, now: number, rangeActors: readonly PlayerView[] = []) {
     this.elapsed += dt;
     this.resize();
     if (this.width < 2 || this.height < 2) return;
@@ -793,7 +799,7 @@ export class ArenaView {
     if (local) {
       const movement = Math.min(Math.hypot(local.vx, local.vz) / 5, 1);
       const breathing = Math.sin(this.elapsed * 6.3) * movement;
-      this.camera.position.set(local.x, EYE_HEIGHT + breathing * .016, local.z);
+      this.camera.position.set(local.x, EYE_HEIGHT, local.z);
       this.camera.rotation.set(local.pitch, local.yaw, 0, 'YXZ');
       this.updateWeapons(local, movement, breathing);
     } else {
@@ -807,6 +813,12 @@ export class ArenaView {
     if (local && local.hp > 0) {
       this.renderer.clearDepth();
       this.renderer.render(this.foreground, this.weaponCamera);
+      if (local.weapon === 'rifle') {
+        const focalLength = this.height * this.camera.projectionMatrix.elements[5] / 2;
+        const kick = this.rifleKick;
+        const offset = kick ? recoverRecoil(kick.offset, now - kick.firedAt) : null;
+        return { x: (offset?.x ?? 0) * focalLength, y: -(offset?.y ?? 0) * focalLength, spread: rifleSpread(local) * focalLength };
+      }
     }
   }
 

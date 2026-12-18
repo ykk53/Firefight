@@ -11,7 +11,7 @@ export const BULLET_RANGE = 58;
 export const KNIFE_RANGE = 1.75;
 export const KNIFE_INTERVAL_MS = 540;
 
-const MOVE_SPEED = 3.85;
+export const MOVE_SPEED = 3.85;
 const ACCELERATION = 20;
 const DECELERATION = 24;
 

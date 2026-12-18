@@ -49,7 +49,7 @@ export const rangeTuningFields: readonly TuningField[] = [
   { key: 'damageChest', label: '胸部伤害', min: 1, max: 200, step: 1 },
   { key: 'damageAbdomen', label: '腹部伤害', min: 1, max: 200, step: 1 },
   { key: 'damageLimbs', label: '四肢伤害', min: 1, max: 200, step: 1 },
-  { key: 'recoil', label: '武器后坐表现（倍率）', min: 0, max: 3, step: 0.1 },
+  { key: 'recoil', label: '步枪后坐力（倍率）', min: 0, max: 3, step: 0.1 },
 ];
 
 export function sanitizeRangeTuning(value?: Partial<RangeTuning> | null): RangeTuning {

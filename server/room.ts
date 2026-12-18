@@ -23,7 +23,7 @@ import {
   RIFLE_SHOT_INTERVAL_MS,
   stepMovement,
 } from '../shared/simulation';
-import { advance, aimDirection, eyePosition, firstContact, zoneDamage } from '../shared/combat';
+import { advance, aimDirection, eyePosition, firstContact, RifleRecoil, zoneDamage } from '../shared/combat';
 
 const RECONNECT_MS = 20_000;
 const INTERMISSION_MS = 1600;
@@ -44,6 +44,7 @@ export type Participant = {
   latestSequence: number;
   nextAttackAt: number;
   reloadUntil: number;
+  rifleRecoil: RifleRecoil;
 };
 
 function finite(value: unknown): value is number {
@@ -110,6 +111,7 @@ export class Room {
     const player: Participant = {
       view, token: randomBytes(24).toString('base64url'), socket, disconnectUntil: 0,
       inputs: [], input: null, inputAt: 0, latestSequence: 0, nextAttackAt: 0, reloadUntil: 0,
+      rifleRecoil: new RifleRecoil(),
     };
     this.participants.set(view.id, player);
     return player;
@@ -258,6 +260,7 @@ export class Room {
     });
     player.nextAttackAt = 0;
     player.reloadUntil = 0;
+    player.rifleRecoil.reset();
   }
 
   private beginRound(now: number): void {
@@ -325,14 +328,17 @@ export class Room {
     if (!input.fire || view.reloading || now < player.nextAttackAt) return;
     if (view.weapon === 'rifle' && view.ammo === 0) return;
 
+    const aim = view.weapon === 'rifle'
+      ? { weapon: view.weapon, ...player.rifleRecoil.fire(view, now) }
+      : { weapon: view.weapon, direction: aimDirection(view) };
     const shot: ShotEvent = {
       type: 'shot', roundId: this.roundId, projectileId: ++this.projectileId,
-      playerId: view.id, weapon: view.weapon, origin: eyePosition(view), direction: aimDirection(view),
-      speed: view.weapon === 'rifle' ? BULLET_SPEED : 0,
-      range: view.weapon === 'rifle' ? BULLET_RANGE : KNIFE_RANGE,
+      ...aim, playerId: view.id, origin: eyePosition(view),
+      speed: aim.weapon === 'rifle' ? BULLET_SPEED : 0,
+      range: aim.weapon === 'rifle' ? BULLET_RANGE : KNIFE_RANGE,
     };
     this.broadcast(shot);
-    if (view.weapon === 'rifle') {
+    if (shot.weapon === 'rifle') {
       view.ammo -= 1;
       player.nextAttackAt = now + RIFLE_SHOT_INTERVAL_MS;
       this.projectiles.push({ shot, point: shot.origin, remaining: shot.range });

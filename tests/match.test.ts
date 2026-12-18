@@ -109,7 +109,10 @@ test('invite, authoritative firefight, result, rematch, and reconnect', { timeou
 
   a.input(roundId, { fire: true });
   const covered = await a.receive('shot', (message) => message.playerId === first.playerId);
+  const followUp = await a.receive('shot', (message) => message.playerId === first.playerId);
   a.input(roundId);
+  assert.equal(covered.direction.y, 0);
+  assert.ok(followUp.weapon === 'rifle' && followUp.direction.y > 0 && followUp.recoil.y > followUp.direction.y);
   const wall = await a.receive('impact', ({ projectileId }) => projectileId === covered.projectileId);
   assert.equal(wall.targetId, null);
   assert.equal(wall.zone, null);

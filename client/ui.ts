@@ -160,7 +160,7 @@ const template = `
       <form id="settings-form">
         <div class="settings-row"><label for="setting-mode">操作方式</label><select id="setting-mode" name="mode"><option value="auto">自动</option><option value="keyboard">键鼠</option><option value="touch">触控</option></select></div>
         <div class="settings-row"><label for="setting-sensitivity">视角灵敏度</label><input id="setting-sensitivity" name="sensitivity" type="range" min="0.3" max="3" step="0.1" /></div>
-        <div class="settings-row"><label for="setting-fps">帧率上限</label><select id="setting-fps" name="fps"><option>30</option><option>60</option><option>90</option><option>120</option></select></div>
+        <div class="settings-row"><label for="setting-fps">帧率上限</label><select id="setting-fps" name="fps"><option>30</option><option>60</option><option>90</option><option>120</option><option>180</option></select></div>
         <div class="settings-row"><label for="setting-quality">画质</label><select id="setting-quality" name="quality"><option value="low">低</option><option value="high">高</option></select></div>
         <fieldset class="crosshair-settings">
           <legend>准星</legend>
@@ -403,6 +403,19 @@ export class GameUI {
     window.clearTimeout(this.hitTimer);
     this.elements.hitmarker.classList.add('visible');
     this.hitTimer = window.setTimeout(() => this.elements.hitmarker.classList.remove('visible'), 150);
+  }
+
+  setCrosshair({ x, y, spread } = { x: 0, y: 0, spread: 0 }) {
+    const { crosshair, hitmarker } = this.elements;
+    const shift = x || y ? `${x.toFixed(2)}px ${y.toFixed(2)}px` : '';
+    if (crosshair.style.translate !== shift) {
+      crosshair.style.translate = shift;
+      hitmarker.style.translate = shift;
+    }
+    const gap = spread ? `${spread.toFixed(2)}px` : '';
+    if (crosshair.style.getPropertyValue('--crosshair-spread') !== gap) {
+      crosshair.style.setProperty('--crosshair-spread', gap);
+    }
   }
 
   private toggleMenu(open: boolean) {

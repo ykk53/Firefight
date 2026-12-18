@@ -1,4 +1,4 @@
-import { advance, aimDirection, eyePosition, firstContact } from '../shared/combat';
+import { advance, aimDirection, eyePosition, firstContact, RifleRecoil } from '../shared/combat';
 import { TICK_RATE, TICK_SECONDS, type HitZone, type ImpactEvent, type PlayerInput, type PlayerView, type ShotEvent, type Vector } from '../shared/protocol';
 import { rangeBoards, rangeDummies, rangeSpawn, rangeWalls, sanitizeRangeTuning, type RangeStats, type RangeTuning } from '../shared/range';
 import { KNIFE_INTERVAL_MS, KNIFE_RANGE, RIFLE_RESERVE, stepMovement } from '../shared/simulation';
@@ -47,6 +47,7 @@ export class PracticeSession {
   private shotSequence = 0;
   private nextAttackAt = 0;
   private reloadAt = 0;
+  private readonly rifleRecoil = new RifleRecoil();
   private projectiles: Projectile[] = [];
   private readonly respawns = new Map<PlayerView, number>();
 
@@ -63,6 +64,7 @@ export class PracticeSession {
     }
     if (next.reloadMs !== this.tuning.reloadMs) this.cancelReload();
     if (next.shotIntervalMs !== this.tuning.shotIntervalMs) this.nextAttackAt = 0;
+    if (next.recoil !== this.tuning.recoil) this.rifleRecoil.reset();
     this.tuning = next;
   }
 
@@ -72,6 +74,7 @@ export class PracticeSession {
     this.nextAttackAt = 0;
     this.projectiles = [];
     this.respawns.clear();
+    this.rifleRecoil.reset();
     this.cancelReload();
     Object.assign(this.player, rangeSpawn, {
       vx: 0, vz: 0, pitch: 0, weapon: 'rifle', ammo: this.tuning.magazine, ack: 0,
@@ -80,8 +83,13 @@ export class PracticeSession {
     Object.assign(this.stats, { shots: 0, hits: 0, downs: 0, lastTarget: null, lastZone: null, lastDamage: null });
   }
 
+  get timeMs(): number {
+    return this.tick * 1000 / TICK_RATE;
+  }
+
   step(input: PlayerInput): PracticeEvent[] {
-    const now = ++this.tick * 1000 / TICK_RATE;
+    this.tick += 1;
+    const now = this.timeMs;
     const events: PracticeEvent[] = [];
     for (const [actor, at] of this.respawns) {
       if (now < at) continue;
@@ -121,19 +129,23 @@ export class PracticeSession {
   }
 
   private attack(now: number, events: PracticeEvent[]): void {
-    const rifle = this.player.weapon === 'rifle';
-    if (rifle && this.player.ammo === 0) return;
+    const { player, tuning } = this;
+    if (player.weapon === 'rifle' && player.ammo === 0) return;
 
+    const aim = player.weapon === 'rifle'
+      ? { weapon: player.weapon, ...this.rifleRecoil.fire(player, now, tuning.recoil) }
+      : { weapon: player.weapon, direction: aimDirection(player) };
     const shot: ShotEvent = {
-      type: 'shot', roundId: 0, projectileId: ++this.shotSequence, playerId: this.player.id,
-      weapon: this.player.weapon, origin: eyePosition(this.player), direction: aimDirection(this.player),
-      speed: rifle ? this.tuning.bulletSpeed : 0, range: rifle ? this.tuning.bulletRange : KNIFE_RANGE,
+      type: 'shot', roundId: 0, projectileId: ++this.shotSequence, playerId: player.id,
+      ...aim, origin: eyePosition(player),
+      speed: aim.weapon === 'rifle' ? tuning.bulletSpeed : 0,
+      range: aim.weapon === 'rifle' ? tuning.bulletRange : KNIFE_RANGE,
     };
-    const projectile = { shot, point: shot.origin, remaining: shot.range, tuning: this.tuning };
-    this.nextAttackAt = now + (rifle ? this.tuning.shotIntervalMs : KNIFE_INTERVAL_MS);
+    const projectile = { shot, point: shot.origin, remaining: shot.range, tuning };
+    this.nextAttackAt = now + (shot.weapon === 'rifle' ? tuning.shotIntervalMs : KNIFE_INTERVAL_MS);
     events.push(shot);
-    if (rifle) {
-      this.player.ammo -= 1;
+    if (shot.weapon === 'rifle') {
+      player.ammo -= 1;
       this.stats.shots += 1;
       this.projectiles.push(projectile);
     } else {

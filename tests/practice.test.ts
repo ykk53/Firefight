@@ -75,3 +75,42 @@ test('practice uses its own walls and supports repeatable reload and reset', () 
   assert.equal(practice.player.ammo, 2);
   assert.deepEqual(practice.stats, { shots: 0, hits: 0, downs: 0, lastTarget: null, lastZone: null, lastDamage: null });
 });
+
+test('rifle bursts climb and change direction while spaced shots recover', () => {
+  const practice = new PracticeSession(defaultRangeTuning);
+  const fire = { ...idle, fire: true };
+  const burst = advance(practice, 17, fire).filter((event) => event.type === 'shot');
+  assert.equal(burst.length, 4);
+  const [first, second, third, fourth] = burst;
+  assert.deepEqual(first.direction, { x: 0, y: 0, z: -1 });
+  assert.ok(second.direction.y > 0 && third.direction.y > second.direction.y);
+  assert.ok(third.direction.x > second.direction.x && fourth.direction.x !== third.direction.x);
+
+  advance(practice, 9);
+  const tap = practice.step(fire).find((event) => event.type === 'shot');
+  assert.deepEqual(tap?.direction, first.direction);
+
+  practice.reset();
+  assert.deepEqual(practice.step(fire).find((event) => event.type === 'shot')?.direction, first.direction);
+  practice.setTuning({ ...defaultRangeTuning, recoil: 0 });
+  const noRecoil = advance(practice, 17, fire).filter((event) => event.type === 'shot');
+  assert.ok(noRecoil.length > 1);
+  for (const shot of noRecoil) assert.deepEqual(shot.direction, first.direction);
+});
+
+test('running adds random spread to the first shot', (t) => {
+  const samples = [0, .25, .25, .25];
+  const random = t.mock.method(Math, 'random', () => samples.shift()!);
+  const practice = new PracticeSession(defaultRangeTuning);
+  const run = { ...idle, moveX: 1 };
+  for (const axis of ['x', 'y'] as const) {
+    advance(practice, 8, run);
+    const shot = practice.step({ ...run, fire: true }).find((event) => event.type === 'shot');
+    assert.ok(shot);
+    assert.ok(shot.direction[axis] > .02);
+    assert.ok(Math.abs(shot.direction[axis === 'x' ? 'y' : 'x']) < 1e-10);
+    assert.ok(Math.abs(Math.hypot(...Object.values(shot.direction)) - 1) < 1e-10);
+    practice.reset();
+  }
+  assert.equal(random.mock.callCount(), 4);
+});

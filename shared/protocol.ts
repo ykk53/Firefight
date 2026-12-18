@@ -6,6 +6,7 @@ export type Weapon = 'rifle' | 'knife';
 export type Phase = 'waiting' | 'countdown' | 'playing' | 'roundEnd' | 'result' | 'paused';
 export type HitZone = 'head' | 'chest' | 'abdomen' | 'limbs';
 export type Vector = { x: number; y: number; z: number };
+export type AimOffset = { x: number; y: number };
 export type PlayerMotion = { x: number; z: number; vx: number; vz: number; yaw: number; pitch: number };
 
 export type PlayerInput = {
@@ -51,12 +52,11 @@ export type ShotEvent = {
   roundId: number;
   playerId: string;
   projectileId: number;
-  weapon: Weapon;
   origin: Vector;
   direction: Vector;
   speed: number;
   range: number;
-};
+} & ({ weapon: 'rifle'; recoil: AimOffset } | { weapon: 'knife' });
 
 export type ImpactEvent = {
   type: 'impact';

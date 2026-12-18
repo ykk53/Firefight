@@ -1,5 +1,6 @@
 import { obstacles, type Box } from './arena';
-import { EYE_HEIGHT, type HitZone, type PlayerView, type Vector } from './protocol';
+import { EYE_HEIGHT, type AimOffset, type HitZone, type PlayerMotion, type PlayerView, type Vector } from './protocol';
+import { MOVE_SPEED } from './simulation';
 
 type Hit = { fraction: number; targetId: string | null; zone: HitZone | null };
 type HitBox = Box & { zone: HitZone };
@@ -21,17 +22,71 @@ const axes = [
 
 export const zoneDamage: Record<HitZone, number> = { head: 100, chest: 34, abdomen: 30, limbs: 22 };
 
+const centered = { x: 0, y: 0 };
+const recoilRecoveryMs = 260;
+const horizontalKick = [.006, .011, .014, -.011, -.017, -.009, .012, .017];
+
 export function eyePosition(player: PlayerView): Vector {
   return { x: player.x, y: EYE_HEIGHT, z: player.z };
 }
 
-export function aimDirection(player: PlayerView): Vector {
-  const horizontal = Math.cos(player.pitch);
+export function aimDirection(player: PlayerMotion, offset: AimOffset = centered): Vector {
+  // Offsets are slopes along the camera's right and up axes.
+  const sinYaw = Math.sin(player.yaw);
+  const cosYaw = Math.cos(player.yaw);
+  const sinPitch = Math.sin(player.pitch);
+  const cosPitch = Math.cos(player.pitch);
+  const forward = cosPitch - offset.y * sinPitch;
+  const length = Math.hypot(1, offset.x, offset.y);
   return {
-    x: -Math.sin(player.yaw) * horizontal,
-    y: Math.sin(player.pitch),
-    z: -Math.cos(player.yaw) * horizontal,
+    x: (-sinYaw * forward + cosYaw * offset.x) / length,
+    y: (sinPitch + cosPitch * offset.y) / length,
+    z: (-cosYaw * forward - sinYaw * offset.x) / length,
   };
+}
+
+export function rifleSpread(player: PlayerMotion): number {
+  const speed = Math.min(1, Math.hypot(player.vx, player.vz) / MOVE_SPEED);
+  return .045 * speed ** 2;
+}
+
+export function recoverRecoil(recoil: AimOffset, elapsedMs: number): AimOffset {
+  if (elapsedMs >= recoilRecoveryMs) return centered;
+  const remaining = 1 - Math.max(0, elapsedMs) / recoilRecoveryMs;
+  return { x: recoil.x * remaining, y: recoil.y * remaining };
+}
+
+export class RifleRecoil {
+  private offset = centered;
+  private firedAt = -Infinity;
+  private burstShots = 0;
+
+  reset(): void {
+    this.offset = centered;
+    this.firedAt = -Infinity;
+    this.burstShots = 0;
+  }
+
+  fire(player: PlayerMotion, now: number, scale = 1): { direction: Vector; recoil: AimOffset } {
+    const elapsed = now - this.firedAt;
+    if (elapsed >= recoilRecoveryMs) this.burstShots = 0;
+    const previous = recoverRecoil(this.offset, elapsed);
+    const aim = { x: previous.x * scale, y: previous.y * scale };
+    const spread = rifleSpread(player);
+    if (spread > 0) {
+      const angle = Math.random() * Math.PI * 2;
+      const radius = Math.sqrt(Math.random()) * spread;
+      aim.x += Math.cos(angle) * radius;
+      aim.y += Math.sin(angle) * radius;
+    }
+
+    const side = previous.x + horizontalKick[this.burstShots % horizontalKick.length];
+    const rise = previous.y + .024 + .006 * Math.min(this.burstShots, 4);
+    this.offset = { x: Math.max(-.055, Math.min(.055, side)), y: Math.min(.12, rise) };
+    this.firedAt = now;
+    this.burstShots += 1;
+    return { direction: aimDirection(player, aim), recoil: { x: this.offset.x * scale, y: this.offset.y * scale } };
+  }
 }
 
 export function advance(point: Vector, direction: Vector, distance: number): Vector {

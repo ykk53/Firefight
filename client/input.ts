@@ -9,6 +9,7 @@ type InputElements = {
 };
 
 const movementKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+const edgeSwipeZone = 20;
 const weaponWheelGapMs = 100;
 
 export class GameInput {
@@ -72,6 +73,10 @@ export class GameInput {
     });
     canvas.addEventListener('contextmenu', (event) => event.preventDefault());
 
+    for (const surface of [canvas, touchMove, touchAim, touchFire]) {
+      surface.addEventListener('touchstart', this.guardEdgeSwipe, { passive: false });
+    }
+
     touchMove.addEventListener('pointerdown', (event) => this.startMove(event));
     touchMove.addEventListener('pointermove', (event) => this.updateMove(event));
     touchAim.addEventListener('pointerdown', (event) => this.startAim(event));
@@ -119,6 +124,18 @@ export class GameInput {
     this.yaw = (this.yaw - x * speed) % (Math.PI * 2);
     this.pitch = Math.max(-1.45, Math.min(1.45, this.pitch - y * speed));
   }
+
+  private guardEdgeSwipe = (event: TouchEvent) => {
+    if (!this.enabled || !this.touch || !event.cancelable) return;
+    const width = window.innerWidth;
+    // Safari can commit to browser navigation on the initial touch.
+    for (const { clientX } of event.changedTouches) {
+      if (clientX <= edgeSwipeZone || clientX >= width - edgeSwipeZone) {
+        event.preventDefault();
+        return;
+      }
+    }
+  };
 
   lockPointer() {
     const { canvas } = this.elements;

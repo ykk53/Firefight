@@ -1,6 +1,7 @@
 import './style.css';
 import type { Weapon } from '../shared/protocol';
 import { defaultRangeTuning, rangeTuningFields, sanitizeRangeTuning, type RangeStats, type RangeTuning } from '../shared/range';
+import { TouchLayoutEditor } from './touch-layout';
 
 export interface UISettings {
   mode: 'auto' | 'keyboard' | 'touch';
@@ -162,16 +163,17 @@ const template = `
   </section>
   <div id="touch-controls" class="touch-controls" aria-label="手机操作" hidden>
     <div id="touch-aim" class="touch-aim" aria-hidden="true"></div>
-    <div id="touch-move" class="touch-move" aria-hidden="true"><span class="stick-ring"><span id="touch-stick"></span></span></div>
-    <button type="button" id="touch-fire" class="touch-fire">攻击</button>
-    <button type="button" id="touch-reload" class="touch-secondary">换弹</button>
-    <button type="button" id="touch-weapon" class="touch-secondary">切换</button>
+    <div id="touch-move" class="touch-move" data-touch-control="move" aria-hidden="true"><span class="stick-ring"><span id="touch-stick"></span></span></div>
+    <button type="button" id="touch-fire" class="touch-fire" data-touch-control="fire">攻击</button>
+    <button type="button" id="touch-reload" class="touch-secondary" data-touch-control="reload">换弹</button>
+    <button type="button" id="touch-weapon" class="touch-secondary" data-touch-control="weapon">切换</button>
   </div>
   <section id="settings" class="modal settings" aria-labelledby="settings-title" hidden>
     <div class="modal-panel settings-panel">
       <header class="settings-head"><h2 id="settings-title">游戏设置</h2><button id="close-settings" class="quiet-button" type="button">关闭</button></header>
       <form id="settings-form">
         <div class="settings-row"><label for="setting-mode">操作方式</label><select id="setting-mode" name="mode"><option value="auto">自动</option><option value="keyboard">键鼠</option><option value="touch">触控</option></select></div>
+        <div id="settings-touch-layout-row" class="settings-row" hidden><span>触控键位</span><button id="settings-touch-layout" class="quiet-button" type="button">自定义布局</button></div>
         <div class="settings-row"><label for="setting-sensitivity">视角灵敏度</label><input id="setting-sensitivity" name="sensitivity" type="range" min="0.3" max="3" step="0.1" /></div>
         <div class="settings-row"><label for="setting-fps">帧率上限</label><select id="setting-fps" name="fps"><option>30</option><option>60</option><option>90</option><option>120</option><option>180</option></select></div>
         <div class="settings-row"><label for="setting-quality">画质</label><select id="setting-quality" name="quality"><option value="low">低</option><option value="high">高</option></select></div>
@@ -187,6 +189,36 @@ const template = `
         </fieldset>
       </form>
       <div class="settings-actions"><button id="reset-crosshair" class="quiet-button" type="button">恢复默认准星</button><button id="settings-practice-tuning" class="quiet-button" type="button" hidden>枪械调校</button><button id="settings-leave" class="quiet-button" type="button" hidden>离开房间</button></div>
+    </div>
+  </section>
+  <section id="touch-layout-editor" class="modal touch-layout-modal" role="dialog" aria-modal="true" aria-labelledby="touch-layout-title" tabindex="-1" hidden>
+    <div class="touch-layout-panel">
+      <header class="touch-layout-head">
+        <div><h2 id="touch-layout-title">触控键位</h2><p>拖动控件调整位置，选中后调整大小。</p></div>
+        <span id="touch-layout-orientation" class="touch-layout-orientation"></span>
+      </header>
+      <div id="touch-layout-stage" class="touch-layout-stage">
+        <div id="touch-layout-preview" class="touch-layout-preview" aria-label="触控布局预览">
+          <span class="touch-layout-reticle" aria-hidden="true"></span>
+          <button type="button" class="touch-move" data-touch-preview="move" aria-label="移动摇杆" aria-pressed="false"><span class="stick-ring"><span class="touch-layout-stick">摇杆</span></span></button>
+          <button type="button" class="touch-fire" data-touch-preview="fire" aria-label="攻击" aria-pressed="false">攻击</button>
+          <button type="button" class="touch-secondary" data-touch-preview="reload" aria-label="换弹" aria-pressed="false">换弹</button>
+          <button type="button" class="touch-secondary" data-touch-preview="weapon" aria-label="切换武器" aria-pressed="false">切换</button>
+        </div>
+      </div>
+      <footer class="touch-layout-footer">
+        <div class="touch-layout-sizing">
+          <select id="touch-layout-selection" aria-label="选择键位"><option value="move">移动轮盘</option><option value="fire">攻击</option><option value="reload">换弹</option><option value="weapon">切换武器</option></select>
+          <label for="touch-layout-size">大小</label>
+          <input id="touch-layout-size" type="range" min="75" max="165" step="5" value="100" />
+          <output id="touch-layout-size-value" for="touch-layout-size">100%</output>
+        </div>
+        <div class="touch-layout-actions">
+          <button type="button" id="touch-layout-reset" class="quiet-button">重置当前布局</button>
+          <button type="button" id="touch-layout-cancel" class="quiet-button">取消</button>
+          <button type="button" id="touch-layout-save" class="primary-button">保存布局</button>
+        </div>
+      </footer>
     </div>
   </section>
   <section id="practice-panel" class="modal practice-modal" role="dialog" aria-modal="true" aria-labelledby="practice-panel-title" hidden>
@@ -229,6 +261,7 @@ export class GameUI {
   readonly touchAim: HTMLElement;
   readonly touchFire: HTMLButtonElement;
   private readonly elements: Record<string, HTMLElement>;
+  private readonly touchLayout: TouchLayoutEditor;
   private options = { ...defaultSettings };
   private practiceOptions = { ...defaultRangeTuning };
   private model: UIModel = { phase: 'home' };
@@ -245,6 +278,7 @@ export class GameUI {
     this.touchStick = node('touch-stick');
     this.touchAim = node('touch-aim');
     this.touchFire = node('touch-fire');
+    this.touchLayout = new TouchLayoutEditor(node('touch-layout-editor'), node('touch-controls'), app);
 
     const onClick = (id: string, callback: () => void) => this.elements[id].addEventListener('click', callback);
     const inviteInput = node<HTMLInputElement>('invite-code');
@@ -268,6 +302,7 @@ export class GameUI {
       actions.leave();
     });
     onClick('close-settings', () => this.toggleMenu(false));
+    onClick('settings-touch-layout', () => this.touchLayout.open());
     onClick('copy-code', () => void this.copyCode());
     onClick('touch-reload', () => actions.reload());
     onClick('touch-weapon', () => actions.weapon());
@@ -318,6 +353,7 @@ export class GameUI {
     elements['practice-tuning'].hidden = !practice;
     elements['practice-shortcut'].hidden = Boolean(model.mobile);
     elements['settings-practice-tuning'].hidden = !practice;
+    elements['settings-touch-layout-row'].hidden = !model.mobile;
     write(elements['settings-leave'], practice ? '返回大厅' : '离开房间');
     this.renderControls();
     elements['home-controls'].hidden = !model.mobile;
@@ -351,7 +387,9 @@ export class GameUI {
     const model = this.model;
     const active = model.phase === 'playing' || model.phase === 'practice';
     const overlayOpen = !elements.settings.hidden || !elements['practice-panel'].hidden;
-    elements['touch-controls'].hidden = !model.mobile || !active || overlayOpen;
+    const touchPlay = Boolean(model.mobile && active && !overlayOpen);
+    elements['touch-controls'].hidden = !touchPlay;
+    document.documentElement.toggleAttribute('data-touch-play', touchPlay);
     const canClickWeapon = active && !model.mobile && !overlayOpen;
     node<HTMLButtonElement>('rifle-slot').disabled = !canClickWeapon;
     node<HTMLButtonElement>('knife-slot').disabled = !canClickWeapon;
@@ -369,6 +407,7 @@ export class GameUI {
 
   setMenu(open: boolean) {
     this.elements.settings.hidden = !open;
+    if (!open) this.touchLayout.close();
     this.renderControls();
   }
 

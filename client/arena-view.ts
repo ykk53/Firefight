@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { obstacles, type ArenaObstacle } from '../shared/arena';
 import { recoverRecoil, rifleSpread } from '../shared/combat';
@@ -13,6 +14,7 @@ type RangeSignal = { material: THREE.MeshBasicMaterial; flash: number };
 type RangeDummy = RangeSignal & { group: THREE.Group; model: THREE.Group; health: THREE.Group; healthFill: THREE.Mesh };
 
 const forward = new THREE.Vector3(0, 0, 1);
+const up = new THREE.Vector3(0, 1, 0);
 
 function textureCanvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const canvas = document.createElement('canvas');
@@ -82,7 +84,7 @@ function box(parent: Parent, material: THREE.Material, w: number, h: number, d: 
   return mesh;
 }
 
-function tube(parent: Parent, material: THREE.Material, top: number, bottom: number, h: number, x: number, y: number, z: number): THREE.Mesh {
+function tube(parent: THREE.Object3D, material: THREE.Material, top: number, bottom: number, h: number, x: number, y: number, z: number): THREE.Mesh {
   const mesh = new THREE.Mesh(new THREE.CylinderGeometry(top, bottom, h, 10), material);
   mesh.position.set(x, y, z);
   parent.add(mesh);
@@ -482,87 +484,394 @@ function buildRange(soft: THREE.Texture, lampTexture: THREE.Texture) {
   return { group, dummies, signals, rimOff, rimHit };
 }
 
+function canvasWeave() {
+  const [canvas, ctx] = textureCanvas(256);
+  ctx.fillStyle = '#d9d9d9';
+  ctx.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 4) {
+    for (let x = 0; x < 256; x += 4) {
+      ctx.fillStyle = '#eeeeee';
+      ctx.fillRect(x, y, 3, 3);
+      ctx.fillStyle = '#c7c7c7';
+      ctx.fillRect(x + (y % 8 ? 2 : 0), y, 1, 3);
+    }
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return texture;
+}
+
 function equipment() {
   const chipped = surface('metal');
+  const weave = canvasWeave();
   return {
     steel: mat(0x4e575a, chipped, .37),
     edge: mat(0x1e272c, chipped, .32),
     body: mat(0x626d6c, chipped, .18),
     grip: mat(0x70452f, chipped, .10),
-    leather: mat(0x262d2e),
-    fabric: mat(0x50534a),
-    blade: mat(0xadb5b1, chipped, .52),
+    glove: mat(0x464e50, weave),
+    lining: mat(0x21272a),
+    sleeve: mat(0x545a50, weave),
+    blade: mat(0x96a6b1, undefined, .52),
+    bladeEdge: mat(0xe2ebe4, undefined, .28),
     accent: mat(0xe0a65b, chipped, .12),
   };
 }
 
 type Equipment = ReturnType<typeof equipment>;
 
-function rifle(materials: Equipment): THREE.Group {
+function rifle(materials: Equipment) {
   const { steel, edge, body, grip, accent } = materials;
   const parts = new THREE.Group();
-  box(parts, steel, .15, .135, .41, 0, .02, .040);
-  box(parts, edge, .124, .044, .356, 0, .105, .07);
-  box(parts, body, .162, .055, .251, 0, -.018, .115);
-  box(parts, grip, .13, .113, .222, 0, -.012, -.267);
-  box(parts, grip, .105, .056, .192, 0, .057, -.269);
-  const barrel = tube(parts, edge, .023, .023, .37, 0, .047, -.481);
+  box(parts, steel, .117, .104, .41, 0, .02, .040);
+  box(parts, edge, .100, .032, .356, 0, .084, .07);
+  box(parts, body, .126, .039, .251, 0, -.018, .115);
+  box(parts, grip, .101, .082, .222, 0, -.007, -.267);
+  box(parts, grip, .080, .042, .192, 0, .052, -.269);
+  const barrel = tube(parts, edge, .018, .018, .37, 0, .047, -.481);
   barrel.rotation.x = Math.PI / 2;
-  const end = tube(parts, steel, .034, .034, .072, 0, .047, -.654);
+  const end = tube(parts, steel, .027, .027, .072, 0, .047, -.654);
   end.rotation.x = Math.PI / 2;
-  box(parts, steel, .045, .091, .042, 0, .095, -.514);
-  box(parts, edge, .061, .035, .065, 0, .136, -.515);
-  box(parts, edge, .075, .033, .074, 0, .135, .14);
-  box(parts, accent, .017, .013, .039, 0, .156, .14);
-  const butt = box(parts, grip, .107, .117, .36, 0, -.03, .389);
+  box(parts, steel, .035, .081, .042, 0, .087, -.514);
+  box(parts, edge, .045, .028, .065, 0, .123, -.515);
+  box(parts, edge, .056, .024, .074, 0, .106, .14);
+  box(parts, accent, .014, .013, .039, 0, .12, .14);
+  const butt = box(parts, grip, .085, .093, .36, 0, -.03, .389);
   butt.rotation.x = -.08;
-  box(parts, edge, .108, .125, .028, 0, -.046, .561);
-  const handle = box(parts, grip, .078, .177, .097, 0, -.138, .183);
+  box(parts, edge, .086, .101, .028, 0, -.046, .561);
+  const handle = box(parts, grip, .068, .168, .091, 0, -.129, .183);
   handle.rotation.x = -.26;
-  const upperMagazine = box(parts, edge, .075, .177, .13, 0, -.126, -.081);
+  const magazineParts = new THREE.Group();
+  const upperMagazine = box(magazineParts, edge, .063, .167, .119, 0, -.076, -.016);
   upperMagazine.rotation.x = -.23;
-  const lowerMagazine = box(parts, steel, .077, .165, .135, 0, -.268, -.116);
+  const lowerMagazine = box(magazineParts, steel, .065, .151, .124, 0, -.205, -.051);
   lowerMagazine.rotation.x = -.44;
   for (const side of [-1, 1]) {
-    box(parts, body, .012, .084, .19, side * .067, .012, .001);
-    for (let i = 0; i < 3; i += 1) box(parts, edge, .010, .042, .024, side * .067, .006, -.244 + i * .034);
+    box(parts, body, .009, .066, .19, side * .052, .012, .001);
+    for (let i = 0; i < 3; i += 1) box(parts, edge, .008, .033, .024, side * .051, .006, -.244 + i * .034);
   }
-  return batch(parts);
+  const group = batch(parts);
+  const magazine = batch(magazineParts);
+  magazine.position.set(0, -.05, -.065);
+  group.add(magazine);
+  return { group, magazine };
 }
 
 function knife(materials: Equipment): THREE.Group {
   const parts = new THREE.Group();
   const blade = new THREE.Shape();
-  blade.moveTo(-.041, .00);
-  blade.lineTo(-.049, .15);
-  blade.lineTo(-.020, .31);
-  blade.lineTo(.052, .18);
-  blade.lineTo(.052, .00);
+  blade.moveTo(-.032, 0);
+  blade.quadraticCurveTo(-.037, .15, -.018, .203);
+  blade.lineTo(.019, .268);
+  blade.lineTo(.026, .162);
+  blade.lineTo(.026, 0);
   blade.closePath();
-  const bladeMesh = new THREE.Mesh(new THREE.ExtrudeGeometry(blade, { depth: .018, bevelEnabled: true, bevelSegments: 1, bevelThickness: .006, bevelSize: .004 }), materials.blade);
+  const bladeMesh = new THREE.Mesh(new THREE.ExtrudeGeometry(blade, {
+    depth: .009, bevelEnabled: true, bevelThickness: .003, bevelSize: .0015, bevelSegments: 1,
+  }), materials.blade);
   bladeMesh.rotation.x = -Math.PI / 2;
-  bladeMesh.position.set(0, 0, -.106);
+  bladeMesh.position.set(0, 0, -.083);
   parts.add(bladeMesh);
-  box(parts, materials.edge, .145, .037, .044, 0, .01, -.103);
-  box(parts, materials.grip, .075, .065, .202, 0, .005, .02);
-  for (let i = 0; i < 5; i += 1) box(parts, materials.leather, .079, .068, .011, 0, .005, -.059 + i * .037);
+  const edge = new THREE.Shape();
+  edge.moveTo(-.032, .012);
+  edge.quadraticCurveTo(-.037, .15, -.018, .203);
+  edge.lineTo(.019, .268);
+  edge.lineTo(-.005, .2);
+  edge.quadraticCurveTo(-.024, .135, -.021, .012);
+  edge.closePath();
+  const edgeMesh = new THREE.Mesh(new THREE.ShapeGeometry(edge), materials.bladeEdge);
+  edgeMesh.rotation.x = -Math.PI / 2;
+  edgeMesh.position.set(0, .0125, -.083);
+  parts.add(edgeMesh);
+  const fuller = new THREE.Shape();
+  fuller.moveTo(.003, .023);
+  fuller.lineTo(.003, .156);
+  fuller.lineTo(.014, .202);
+  fuller.lineTo(.014, .023);
+  const groove = new THREE.Mesh(new THREE.ShapeGeometry(fuller), materials.steel);
+  groove.rotation.x = -Math.PI / 2;
+  groove.position.set(0, .0125, -.083);
+  parts.add(groove);
+  box(parts, materials.edge, .098, .037, .019, -.006, .005, -.078);
+  box(parts, materials.body, .043, .038, .155, 0, .003, .009);
+  box(parts, materials.edge, .052, .048, .018, 0, .003, .088);
+  box(parts, materials.accent, .022, .009, .017, .004, .029, .079);
   return batch(parts);
 }
 
-function hands(parent: THREE.Group, materials: Equipment, withSupport: boolean): void {
+function addGripHand(parent: THREE.Group, materials: Equipment): void {
   const parts = new THREE.Group();
-  const forearm = box(parts, materials.fabric, .144, .134, .53, .048, -.155, .39);
-  forearm.rotation.set(.20, -.14, .08);
-  const palm = box(parts, materials.leather, .115, .116, .139, .035, -.093, .16);
-  palm.rotation.z = -.20;
-  box(parts, materials.body, .046, .022, .092, .066, -.036, .15);
-  if (withSupport) {
-    const support = box(parts, materials.fabric, .15, .139, .56, -.18, -.24, -.026);
-    support.rotation.set(-.23, .38, -.02);
-    const glove = box(parts, materials.leather, .14, .095, .147, -.074, -.076, -.235);
-    glove.rotation.set(.14, .12, -.43);
+  const { glove, lining } = materials;
+  glovePad(parts, glove, new THREE.Vector3(.045, -.123, .195), .044, .07, .074);
+  glovePad(parts, lining, new THREE.Vector3(.022, -.134, .226), .055, .061, .042);
+  for (let i = 0; i < 3; i++) {
+    const y = -.114 - .027 * i;
+    gloveFinger(parts, glove, .014, [
+      new THREE.Vector3(.059, y, .184),
+      new THREE.Vector3(.046, y, .133),
+      new THREE.Vector3(.012, y, .121),
+      new THREE.Vector3(-.035, y, .132),
+      new THREE.Vector3(-.043, y, .169),
+    ]);
   }
+  gloveFinger(parts, glove, .014, [
+    new THREE.Vector3(.061, -.089, .166), new THREE.Vector3(.048, -.082, .107),
+    new THREE.Vector3(.012, -.085, .083), new THREE.Vector3(-.01, -.092, .102),
+  ]);
+  gloveFinger(parts, glove, .019, [
+    new THREE.Vector3(.026, -.095, .229), new THREE.Vector3(-.034, -.079, .215),
+    new THREE.Vector3(-.052, -.075, .163), new THREE.Vector3(-.045, -.08, .138),
+  ]);
+  const arm = sleeve(parts, materials);
+  positionForearm(arm, new THREE.Vector3(.17, -.31, .59), new THREE.Vector3(.043, -.132, .223), new THREE.Vector3());
   parent.add(batch(parts));
+}
+
+function supportGlove({ glove, lining, accent }: Equipment) {
+  const parts = new THREE.Group();
+  glovePad(parts, glove, new THREE.Vector3(.003, 0, .002), .043, .049, .078);
+  glovePad(parts, lining, new THREE.Vector3(.036, -.007, 0), .049, .029, .067);
+  gloveFinger(parts, glove, .019, [
+    new THREE.Vector3(-.012, -.005, .043), new THREE.Vector3(-.027, .035, .007),
+    new THREE.Vector3(-.008, .062, -.032), new THREE.Vector3(-.003, .071, -.080),
+  ]);
+  for (let i = 0; i < 4; i++) {
+    const z = -.052 + .031 * i;
+    gloveFinger(parts, glove, .016 - i * .0006, [
+      new THREE.Vector3(.012, -.009, z),
+      new THREE.Vector3(.060, -.003, z - .003),
+      new THREE.Vector3(.11, .004, z),
+      new THREE.Vector3(.125, .036, z),
+      new THREE.Vector3(.123, .074 - i * .009, z - .005),
+    ]);
+    glovePatch(parts, lining, .018, .042, .024, -.029, .001, z);
+  }
+  glovePatch(parts, accent, .008, .009, .024, -.041, .016, .014);
+  return batch(parts);
+}
+
+type Pose = readonly [x: number, y: number, z: number, pitch: number, yaw: number, roll: number];
+type Keyframe = readonly [time: number, pose: Pose];
+
+const readyRifle: Pose = [0, 0, 0, 0, 0, 0];
+const readyHand: Pose = [-.064, -.058, -.272, 0, 0, 0];
+const magazineGrip: Pose = [-.076, -.207, -.105, 0, 0, 0];
+const grabMagazine = .22;
+const stowMagazine = .44;
+const raiseMagazine = .51;
+const seatMagazine = .67;
+
+const reloadRifle: readonly Keyframe[] = [
+  [0, readyRifle],
+  [.19, [-.085, .156, -.215, .22, .24, -.36]],
+  [.46, [-.10, .17, -.238, .195, .28, -.43]],
+  [seatMagazine, [-.096, .164, -.218, .205, .255, -.38]],
+  [.713, [-.096, .139, -.20, .157, .25, -.315]],
+  [.79, [-.069, .119, -.137, .19, .18, -.25]],
+  [.93, [.009, .004, .006, -.018, -.017, .024]],
+  [1, readyRifle],
+];
+
+const reloadHand: readonly Keyframe[] = [
+  [0, readyHand],
+  [.07, [-.072, -.077, -.226, .02, 0, -.03]],
+  [grabMagazine, magazineGrip],
+  [.35, [-.155, -.454, -.05, .36, .14, -.21]],
+  [stowMagazine, [-.263, -.661, .021, .42, -.09, -.37]],
+  [raiseMagazine, [-.343, -.626, -.018, -.17, -.22, .32]],
+  [.59, [-.242, -.365, -.154, -.15, -.24, .25]],
+  [seatMagazine, magazineGrip],
+  [.72, magazineGrip],
+  [.874, [-.083, -.071, -.258, -.04, .02, .05]],
+  [.95, readyHand],
+  [1, readyHand],
+];
+
+function samplePose(track: readonly Keyframe[], progress: number): Pose {
+  let next = 1;
+  while (next < track.length - 1 && progress > track[next][0]) next += 1;
+  const [start, from] = track[next - 1];
+  const [end, to] = track[next];
+  const blend = THREE.MathUtils.smoothstep(progress, start, end);
+  const { lerp } = THREE.MathUtils;
+  return [
+    lerp(from[0], to[0], blend), lerp(from[1], to[1], blend), lerp(from[2], to[2], blend),
+    lerp(from[3], to[3], blend), lerp(from[4], to[4], blend), lerp(from[5], to[5], blend),
+  ];
+}
+
+function firstPersonRifle(materials: Equipment) {
+  const { group, magazine } = rifle(materials);
+  addGripHand(group, materials);
+
+  const hand = new THREE.Group();
+  const glove = supportGlove(materials);
+  hand.add(glove);
+  const forearm = sleeve(group, materials);
+  const carriedMagazine = magazine.clone();
+  carriedMagazine.position.x -= magazineGrip[0];
+  carriedMagazine.position.y -= magazineGrip[1];
+  carriedMagazine.position.z -= magazineGrip[2];
+  carriedMagazine.visible = false;
+  hand.add(carriedMagazine);
+  group.add(hand);
+
+  return {
+    group, magazine, carriedMagazine, hand, glove, forearm,
+    elbow: new THREE.Vector3(-.291, -.352, .237),
+    wrist: new THREE.Vector3(), armDirection: new THREE.Vector3(),
+  };
+}
+
+const knifeSwingMs = 410;
+const weaponSwitchMs = 320;
+const readyKnife: Pose = [0, 0, 0, 1.21, .10, -.46];
+const readyFreeHand: Pose = [0, 0, 0, .19, -.68, -.57];
+const knifeSwing: readonly Keyframe[] = [
+  [0, readyKnife],
+  [.105, [.043, -.021, .032, 1.34, -.35, -.26]],
+  [.30, [-.21, .080, -.084, .38, 1.04, .62]],
+  [.46, [-.315, .025, -.035, -.09, 1.44, .37]],
+  [.73, [-.095, -.030, .022, .79, .48, -.19]],
+  [.90, [.008, .005, -.007, 1.27, .06, -.50]],
+  [1, readyKnife],
+];
+const freeHandSwing: readonly Keyframe[] = [
+  [0, readyFreeHand],
+  [.21, [-.02, -.008, .022, .08, -.72, -.48]],
+  [.50, [-.059, -.055, .062, -.16, -.84, -.39]],
+  [.82, [.005, -.012, .01, .13, -.64, -.59]],
+  [1, readyFreeHand],
+];
+
+function glovePad(parent: THREE.Group, material: Material, center: THREE.Vector3, x: number, y: number, z: number) {
+  const pad = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), material);
+  pad.scale.set(x, y, z);
+  pad.position.copy(center);
+  parent.add(pad);
+  return pad;
+}
+
+function glovePatch(parent: THREE.Group, material: Material, width: number, height: number, depth: number,
+  x: number, y: number, z: number) {
+  const radius = Math.min(width, height, depth) * .42;
+  const patch = new THREE.Mesh(new RoundedBoxGeometry(width, height, depth, 2, radius), material);
+  patch.position.set(x, y, z);
+  parent.add(patch);
+  return patch;
+}
+
+function gloveFinger(parent: THREE.Group, material: Material, radius: number, joints: THREE.Vector3[]) {
+  const curve = new THREE.CatmullRomCurve3(joints);
+  const geometry = new THREE.TubeGeometry(curve, 16, radius, 8);
+  const positions = geometry.getAttribute('position');
+  const center = new THREE.Vector3();
+  const point = new THREE.Vector3();
+  // Slightly taper the finger and narrow the material at the bends.
+  const profile = [1, 1, 1, 1, 1.02, 1.02, .96, .89, .97, .98, .95, .93, .84, .89, .9, .87, .83];
+  for (let ring = 0; ring < profile.length; ring++) {
+    curve.getPointAt(ring / (profile.length - 1), center);
+    for (let segment = 0; segment <= 8; segment++) {
+      const index = ring * 9 + segment;
+      point.fromBufferAttribute(positions, index).sub(center).multiplyScalar(profile[ring]).add(center);
+      positions.setXYZ(index, point.x, point.y, point.z);
+    }
+  }
+  geometry.computeVertexNormals();
+  parent.add(new THREE.Mesh(geometry, material));
+  const tip = radius * .83;
+  glovePad(parent, material, joints[joints.length - 1], tip, tip, tip);
+}
+
+function firstPersonKnife(materials: Equipment) {
+  const group = new THREE.Group();
+  const grip = knife(materials);
+  const { glove, lining } = materials;
+  const gripPieces = new THREE.Group();
+  // In grip space the guard is at negative Z and the camera faces the palm.
+  glovePad(gripPieces, lining, new THREE.Vector3(.034, .008, .008), .048, .048, .072);
+  glovePad(gripPieces, glove, new THREE.Vector3(.04, .042, .021), .047, .037, .056);
+  for (let i = 0; i < 4; i += 1) {
+    const z = -.045 + i * .03;
+    const radius = .0158 - .00035 * i;
+    gloveFinger(gripPieces, glove, radius, [
+      new THREE.Vector3(.034, -.019, z),
+      new THREE.Vector3(-.02, -.029, z),
+      new THREE.Vector3(-.036, -.005, z),
+      new THREE.Vector3(-.029, .026, z + .003),
+      new THREE.Vector3(.005, .033, z + .006),
+    ]);
+    const patch = glovePatch(gripPieces, lining, .027, .009, .018, -.022, .041, z + .004);
+    patch.rotation.z = .32;
+  }
+  gloveFinger(gripPieces, glove, .019, [
+    new THREE.Vector3(.056, .042, .017),
+    new THREE.Vector3(.045, .058, -.018),
+    new THREE.Vector3(.02, .057, -.038),
+    new THREE.Vector3(-.014, .05, -.029),
+  ]);
+  grip.add(batch(gripPieces));
+
+  const freeHandPieces = new THREE.Group();
+  glovePad(freeHandPieces, glove, new THREE.Vector3(0, 0, .008), .065, .036, .079);
+  glovePatch(freeHandPieces, lining, .076, .015, .053, -.005, .029, .008);
+  glovePatch(freeHandPieces, materials.accent, .022, .005, .008, -.018, .036, .019);
+  gloveFinger(freeHandPieces, glove, .018, [
+    new THREE.Vector3(.019, .001, .028),
+    new THREE.Vector3(.051, -.005, .001),
+    new THREE.Vector3(.075, .006, -.024),
+    new THREE.Vector3(.086, .019, -.045),
+  ]);
+  for (let i = 0; i < 4; i += 1) {
+    const x = -.041 + i * .027;
+    const reach = [.09, .115, .13, .12][i];
+    gloveFinger(freeHandPieces, glove, .013 + i * .0006, [
+      new THREE.Vector3(x * .8, 0, -.018),
+      new THREE.Vector3(x, .013, -.056),
+      new THREE.Vector3(x * 1.2, .009, -reach * .87),
+      new THREE.Vector3(x * 1.18, -.039 + i * .01, -reach),
+    ]);
+    const knuckle = glovePatch(freeHandPieces, lining, .022, .013, .032, x, .024, -.058);
+    knuckle.rotation.y = -x * 3;
+  }
+  const freeHand = batch(freeHandPieces);
+  group.add(grip, freeHand);
+
+  return {
+    group, grip, freeHand,
+    rightForearm: sleeve(group, materials),
+    leftForearm: sleeve(group, materials),
+    rightElbow: new THREE.Vector3(.43, -.375, -.135),
+    leftElbow: new THREE.Vector3(-.42, -.36, -.16),
+    wrist: new THREE.Vector3(), armDirection: new THREE.Vector3(),
+  };
+}
+
+function sleeve(parent: THREE.Group, materials: Equipment) {
+  const arm = new THREE.Group();
+  function section(material: Material, profile: [number, number][]) {
+    const geometry = new THREE.LatheGeometry(profile.map(([radius, y]) => new THREE.Vector2(radius, y)), 20);
+    // Space the weave by actual sleeve length, including the tight folds at the wrist.
+    const { uv, position } = geometry.attributes;
+    for (let i = 0; i < position.count; i++) uv.setY(i, position.getY(i) + .5);
+    arm.add(new THREE.Mesh(geometry, material));
+  }
+  section(materials.lining, [[0, -.50], [.046, -.50], [.053, -.476], [.054, -.435]]);
+  section(materials.glove, [[.054, -.435], [.057, -.43], [.058, -.386], [.055, -.38]]);
+  section(materials.lining, [[.055, -.38], [.055, -.355]]);
+  section(materials.sleeve, [
+    [.055, -.355], [.06, -.33], [.056, -.30], [.064, -.26], [.061, -.20], [.065, -.15], [.073, .5],
+  ]);
+  parent.add(arm);
+  return arm;
+}
+
+function positionForearm(forearm: THREE.Object3D, elbow: THREE.Vector3, wrist: THREE.Vector3, direction: THREE.Vector3): void {
+  forearm.position.copy(elbow).lerp(wrist, .5);
+  direction.subVectors(elbow, wrist);
+  forearm.scale.y = direction.length() + .067;
+  forearm.quaternion.setFromUnitVectors(up, direction.normalize());
 }
 
 function buildAvatar(materials: Equipment) {
@@ -612,7 +921,7 @@ function buildAvatar(materials: Equipment) {
     arm.position.set(side * .286, 1.389, -.028);
     group.add(leg, arm);
   }
-  const heldRifle = rifle(materials);
+  const heldRifle = rifle(materials).group;
   const heldKnife = knife(materials);
   heldRifle.scale.setScalar(.68);
   heldRifle.position.set(.151, 1.197, -.294);
@@ -635,8 +944,8 @@ export class ArenaView {
   private readonly yard: THREE.Group;
   private range: ReturnType<typeof buildRange> | null = null;
   private rangeActive = false;
-  private readonly rifle: THREE.Group;
-  private readonly knife: THREE.Group;
+  private readonly rifle: ReturnType<typeof firstPersonRifle>;
+  private readonly knife: ReturnType<typeof firstPersonKnife>;
   private readonly avatar: ReturnType<typeof buildAvatar>;
   private readonly avatarShadow: THREE.Mesh;
   private readonly flare: THREE.Sprite;
@@ -650,6 +959,10 @@ export class ArenaView {
   private quality: 'low' | 'high' = 'high';
   private elapsed = 0;
   private recoil = 0;
+  private knifeAttackAt: number | null = null;
+  private knifeDraw = 0;
+  private lastWeaponTime: number | null = null;
+  private lastReloadPose: number | null = null;
   private recoilScale = 1;
   private rifleKick: { offset: AimOffset; firedAt: number } | null = null;
   private flashTime = 0;
@@ -688,11 +1001,9 @@ export class ArenaView {
     this.avatarShadow = floorMark(this.world, new THREE.MeshBasicMaterial({
       map: softTexture(true), transparent: true, depthWrite: false, opacity: .66,
     }), 1.65, 1.37, 0, 0, .025);
-    this.rifle = rifle(gear);
-    this.knife = knife(gear);
-    hands(this.rifle, gear, true);
-    hands(this.knife, gear, false);
-    this.foreground.add(this.rifle, this.knife);
+    this.rifle = firstPersonRifle(gear);
+    this.knife = firstPersonKnife(gear);
+    this.foreground.add(this.rifle.group, this.knife.group);
     this.foreground.add(new THREE.HemisphereLight(0xcbd9e7, 0x72604e, 2.2));
     this.foreground.add(new THREE.AmbientLight(0xffe5cf, .90));
     const weaponLight = new THREE.DirectionalLight(0xffdbb2, 1.8);
@@ -702,7 +1013,7 @@ export class ArenaView {
       map: this.flashTexture, color: 0xffb969, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, toneMapped: false,
     }));
     this.flare.position.set(0, .047, -.69);
-    this.rifle.add(this.flare);
+    this.rifle.group.add(this.flare);
     this.setQuality('high');
   }
 
@@ -737,9 +1048,13 @@ export class ArenaView {
     this.recoilScale = next;
   }
 
-  cueLocalFire(weapon: Weapon): void {
+  cueLocalFire(weapon: Weapon, now = performance.now()): void {
+    if (weapon === 'knife') {
+      this.knifeAttackAt = now;
+      return;
+    }
     this.recoil = 1;
-    if (weapon === 'rifle') this.flashTime = .075;
+    this.flashTime = .075;
   }
 
   shot(event: ShotEvent, local: boolean, now = performance.now()): void {
@@ -779,6 +1094,10 @@ export class ArenaView {
     for (const spark of this.sparks) this.removeSpark(spark);
     this.sparks.length = 0;
     this.recoil = 0;
+    this.knifeAttackAt = null;
+    this.knifeDraw = 0;
+    this.lastWeaponTime = null;
+    this.lastReloadPose = null;
     this.rifleKick = null;
     this.flashTime = 0;
     this.opponentRecoil = 0;
@@ -789,7 +1108,10 @@ export class ArenaView {
     }
   }
 
-  render(local: PlayerView | null, opponent: PlayerView | null, dt: number, now: number, rangeActors: readonly PlayerView[] = []) {
+  render(
+    local: PlayerView | null, opponent: PlayerView | null, dt: number, now: number,
+    rangeActors: readonly PlayerView[] = [], reloadProgress: number | null = null,
+  ) {
     this.elapsed += dt;
     this.resize();
     if (this.width < 2 || this.height < 2) return;
@@ -801,7 +1123,7 @@ export class ArenaView {
       const breathing = Math.sin(this.elapsed * 6.3) * movement;
       this.camera.position.set(local.x, EYE_HEIGHT, local.z);
       this.camera.rotation.set(local.pitch, local.yaw, 0, 'YXZ');
-      this.updateWeapons(local, movement, breathing);
+      this.updateWeapons(local, movement, breathing, reloadProgress, now);
     } else {
       this.camera.position.set(15.8, 5.35, 19.2);
       this.camera.lookAt(-3.1, 3.2, -12);
@@ -884,20 +1206,72 @@ export class ArenaView {
     heldKnife.rotation.x = player.pitch - this.opponentRecoil * .53;
   }
 
-  private updateWeapons(local: PlayerView, movement: number, breathing: number): void {
+  private updateWeapons(local: PlayerView, movement: number, breathing: number, reloadProgress: number | null, now: number): void {
+    // A reversible timeline lets a quick second switch pick up from the current pose.
+    const drawingKnife = local.weapon === 'knife';
+    const elapsed = Math.max(0, now - (this.lastWeaponTime ?? now));
+    this.lastWeaponTime = now;
+    const attacking = drawingKnife ? this.knifeAttackAt !== null : this.flashTime > 0;
+    const step = elapsed / (attacking ? 100 : weaponSwitchMs);
+    this.knifeDraw = THREE.MathUtils.clamp(this.knifeDraw + (drawingKnife ? step : -step), 0, 1);
+    const lower = THREE.MathUtils.smoothstep(this.knifeDraw, 0, .42);
+    if (!drawingKnife || lower === 1) this.lastReloadPose = reloadProgress;
     const x = Math.min(this.camera.aspect * .20, .325);
     const sway = Math.cos(this.elapsed * 5.8) * movement * .014;
-    const lift = local.reloading ? -.16 : 0;
     const rifleRecoil = this.recoil * this.recoilScale;
-    this.rifle.visible = local.weapon === 'rifle';
-    this.knife.visible = local.weapon === 'knife';
-    this.rifle.position.set(x + sway, -.285 + breathing * .016 + lift + rifleRecoil * .016, -.44 + .067 * rifleRecoil);
-    this.rifle.rotation.set(.025 + rifleRecoil * .09 - lift * .9, -.048, -.032);
-    this.knife.position.set(x + sway, -.284 + breathing * .014, -.43 + .045 * this.recoil);
-    this.knife.rotation.set(.13 - this.recoil * .64, -.24, -.12 - this.recoil * .26);
+    const { group, hand, magazine, carriedMagazine, forearm, elbow, wrist, armDirection } = this.rifle;
+    group.visible = lower < 1;
+    this.knife.group.visible = this.knifeDraw > .20;
+    if (group.visible) {
+      const progress = THREE.MathUtils.clamp(this.lastReloadPose ?? 1, 0, 1);
+      const [px, py, pz, pitch, yaw, roll] = this.lastReloadPose === null ? readyRifle : samplePose(reloadRifle, progress);
+      group.position.set(x + sway + px + .09 * lower, -.271 + breathing * .016 + py + rifleRecoil * .016 - .54 * lower, -.475 + pz + .067 * rifleRecoil);
+      group.rotation.set(.025 + rifleRecoil * .09 + pitch - .69 * lower, -.048 + yaw, -.032 + roll - .22 * lower);
+
+      const [hx, hy, hz, handPitch, handYaw, handRoll] = this.lastReloadPose === null ? readyHand : samplePose(reloadHand, progress);
+      hand.position.set(hx, hy, hz);
+      hand.rotation.set(handPitch, handYaw, handRoll);
+      // Turn the support palm from the horizontal fore-end onto the magazine.
+      const grasp = THREE.MathUtils.smoothstep(progress, .07, grabMagazine)
+        - THREE.MathUtils.smoothstep(progress, .72, .874);
+      this.rifle.glove.rotation.x = grasp * 1.38;
+      wrist.set(-.012, -.027, .056).applyQuaternion(this.rifle.glove.quaternion)
+        .applyQuaternion(hand.quaternion).add(hand.position);
+      positionForearm(forearm, elbow, wrist, armDirection);
+
+      magazine.visible = progress < grabMagazine || progress >= seatMagazine;
+      carriedMagazine.visible = !magazine.visible && (progress < stowMagazine || progress >= raiseMagazine);
+    }
+    if (this.knife.group.visible) this.updateKnife(sway, breathing, now);
+    if (!drawingKnife && !this.knife.group.visible) this.knifeAttackAt = null;
     this.flare.visible = this.flashTime > 0;
     this.flare.scale.setScalar(.12 + .22 * this.flashTime / .075);
     this.flare.material.opacity = this.flashTime > .03 ? 1 : .55;
+  }
+
+  private updateKnife(sway: number, breathing: number, now: number): void {
+    if (this.knifeAttackAt !== null && now - this.knifeAttackAt >= knifeSwingMs) this.knifeAttackAt = null;
+    const progress = this.knifeAttackAt === null ? 1 : Math.max(0, (now - this.knifeAttackAt) / knifeSwingMs);
+    const [x, y, z, pitch, yaw, roll] = progress === 1 ? readyKnife : samplePose(knifeSwing, progress);
+    const [lx, ly, lz, leftPitch, leftYaw, leftRoll] = progress === 1 ? readyFreeHand : samplePose(freeHandSwing, progress);
+    const { grip, freeHand, leftForearm, rightForearm, leftElbow, rightElbow, wrist, armDirection } = this.knife;
+    const spread = Math.min(this.weaponCamera.aspect * .137, .265);
+    const draw = (this.knifeDraw - .20) / .80;
+    const low = (1 - draw) ** 2;
+    const arc = Math.sin(draw * Math.PI) * (1 - draw);
+    const settle = Math.sin(draw * 2 * Math.PI) * (1 - draw);
+    const idle = Math.sin(now * .003) * .004;
+    grip.position.set(spread + sway + x + .115 * low - .10 * arc,
+      -.196 + breathing * .014 + y + idle - .41 * low + .10 * arc,
+      -.596 + z + .08 * low - .046 * arc);
+    grip.rotation.set(pitch - .93 * low - .37 * settle + idle, yaw + .8 * arc, roll + .68 * low - .47 * arc, 'YXZ');
+    wrist.set(.047, .052, .032).applyQuaternion(grip.quaternion).add(grip.position);
+    positionForearm(rightForearm, rightElbow, wrist, armDirection);
+
+    freeHand.position.set(-spread + sway + lx - .05 * low, -.206 - breathing * .012 + ly - idle - .26 * low, -.59 + lz);
+    freeHand.rotation.set(leftPitch - .27 * low, leftYaw + .24 * arc, leftRoll, 'YXZ');
+    wrist.set(-.009, -.01, .060).applyQuaternion(freeHand.quaternion).add(freeHand.position);
+    positionForearm(leftForearm, leftElbow, wrist, armDirection);
   }
 
   private updateEffects(dt: number): void {

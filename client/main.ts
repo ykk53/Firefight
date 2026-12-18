@@ -5,7 +5,7 @@ import { PracticeSession } from './practice';
 import { defaultSettings, GameUI, type UISettings } from './ui';
 import { TICK_SECONDS, type ClientMessage, type ImpactEvent, type PlayerInput, type PlayerMotion, type PlayerView, type ServerMessage, type Snapshot } from '../shared/protocol';
 import { sanitizeRangeTuning, type RangeTuning } from '../shared/range';
-import { KNIFE_INTERVAL_MS, RIFLE_SHOT_INTERVAL_MS, stepMovement } from '../shared/simulation';
+import { KNIFE_INTERVAL_MS, RIFLE_RELOAD_MS, RIFLE_SHOT_INTERVAL_MS, stepMovement } from '../shared/simulation';
 
 type Session = { code: string; playerId: string; token: string };
 type Entry = Extract<ClientMessage, { type: 'create' | 'join' | 'reconnect' }>;
@@ -58,6 +58,7 @@ let retryTimer = 0;
 let menuOpen = false;
 let wasLocked = false;
 let nextLocalCue = 0;
+let onlineReloadEnd: number | null = null;
 let practice: PracticeSession | null = null;
 let practicePanelOpen = false;
 let practiceTuning = sanitizeRangeTuning(readStored<Partial<RangeTuning>>(window.localStorage, practiceTuningKey));
@@ -68,7 +69,7 @@ const ui = new GameUI({
   ready: () => send({ type: 'ready', ready: !local?.ready }),
   leave: () => practice ? leavePractice() : closeRoom(true),
   reload: () => input.reload(),
-  weapon: () => input.switchWeapon(),
+  weapon: (weapon) => input.switchWeapon(weapon),
   menu: (open) => setMenu(open),
   settings: applySettings,
   practice: () => enterPractice(),
@@ -343,6 +344,7 @@ function closeRoom(notify: boolean) {
   remoteDisplay = null;
   predicted = null;
   previousMotion = null;
+  onlineReloadEnd = null;
   pending = [];
   seq = 0;
   reconnectUntil = 0;
@@ -416,6 +418,11 @@ function applySnapshot(state: Snapshot) {
   } else {
     predicted = null;
   }
+  if (!local?.reloading || state.phase !== 'playing' || pending.some((command) => command.weapon === 'knife')) {
+    onlineReloadEnd = null;
+  } else if (newRound || onlineReloadEnd === null) {
+    onlineReloadEnd = performance.now() + (local.reloadRemainingMs ?? RIFLE_RELOAD_MS);
+  }
   if (previous?.phase === 'playing' && state.phase !== 'playing') input.clear();
   if (previous?.phase !== state.phase && (state.phase === 'result' || state.phase === 'paused' || state.phase === 'waiting')) {
     releasePointer();
@@ -438,6 +445,7 @@ function fixedUpdate() {
   if (!send({ type: 'input', input: command })) return;
   pending.push(command);
   if (pending.length > 90) pending.shift();
+  if (command.weapon === 'knife') onlineReloadEnd = null;
   previousMotion = predicted;
   predicted = stepMovement(predicted, command, command.weapon, TICK_SECONDS);
 
@@ -445,7 +453,7 @@ function fixedUpdate() {
   if (command.fire && now >= nextLocalCue && local.hp > 0 &&
       (command.weapon === 'knife' || (local.ammo > 0 && !local.reloading))) {
     audio.shot(command.weapon, true);
-    view?.cueLocalFire?.(command.weapon);
+    view?.cueLocalFire(command.weapon, now);
     nextLocalCue = now + (command.weapon === 'rifle' ? RIFLE_SHOT_INTERVAL_MS : KNIFE_INTERVAL_MS);
   }
 }
@@ -457,7 +465,7 @@ function stepPractice(current: PracticeSession) {
   for (const event of events) {
     if (event.type === 'shot') {
       audio.shot(event.weapon, true);
-      view?.cueLocalFire(event.weapon);
+      view?.cueLocalFire(event.weapon, current.timeMs);
       view?.shot(event, true, current.timeMs);
     } else {
       showImpact(event, true);
@@ -519,7 +527,9 @@ function frame(now: number) {
       };
     }
     const aimTime = practice ? practice.timeMs + (practicePanelOpen || menuOpen ? 0 : accumulator * 1000) : now;
-    const aim = view.render(renderedLocal, practice ? null : interpolateOpponent(elapsed), elapsed, aimTime, practice?.actors);
+    const reloadProgress = practice ? practice.reloadProgress(aimTime)
+      : onlineReloadEnd === null || reconnectUntil ? null : 1 - (onlineReloadEnd - now) / RIFLE_RELOAD_MS;
+    const aim = view.render(renderedLocal, practice ? null : interpolateOpponent(elapsed), elapsed, aimTime, practice?.actors, reloadProgress);
     ui.setCrosshair(aim);
   }
   requestAnimationFrame(frame);

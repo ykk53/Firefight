@@ -64,9 +64,12 @@ test('practice uses its own walls and supports repeatable reload and reset', () 
   assert.deepEqual(practice.step({ ...idle, fire: true }), []);
   practice.step({ ...idle, reload: true });
   assert.equal(practice.player.reloading, true);
+  assert.ok((practice.reloadProgress(practice.timeMs) ?? 1) < 1e-9);
+  assert.ok(Math.abs(practice.reloadProgress(practice.timeMs + 50)! - .5) < 1e-9);
   advance(practice, 3);
   assert.equal(practice.player.ammo, 2);
   assert.equal(practice.player.reloading, false);
+  assert.equal(practice.reloadProgress(practice.timeMs), null);
 
   advance(practice, 100, { ...idle, moveZ: -1 });
   assert.ok(practice.player.z > rangeSpawn.z && practice.player.z < 7.2);
@@ -74,6 +77,26 @@ test('practice uses its own walls and supports repeatable reload and reset', () 
   assert.equal(practice.player.z, rangeSpawn.z);
   assert.equal(practice.player.ammo, 2);
   assert.deepEqual(practice.stats, { shots: 0, hits: 0, downs: 0, lastTarget: null, lastZone: null, lastDamage: null });
+});
+
+test('practice switches to the knife during a reload and can hit a dummy', () => {
+  const practice = new PracticeSession(defaultRangeTuning);
+  const dummy = rangeDummies[0];
+  Object.assign(practice.player, { x: dummy.x, z: dummy.z + 1.3 });
+  practice.step({ ...idle, yaw: Math.PI, fire: true });
+  practice.step({ ...idle, reload: true });
+  advance(practice, 5);
+  assert.equal(practice.player.reloading, true);
+
+  const events = practice.step({ ...idle, weapon: 'knife', fire: true });
+  assert.equal(practice.player.weapon, 'knife');
+  assert.equal(practice.reloadProgress(practice.timeMs), null);
+  assert.equal(events.find((event) => event.type === 'impact')?.targetId, dummy.id);
+  assert.equal(practice.actors[0].hp, 50);
+  assert.equal(practice.player.ammo, defaultRangeTuning.magazine - 1);
+
+  practice.step(idle);
+  assert.equal(practice.player.weapon, 'rifle');
 });
 
 test('rifle bursts climb and change direction while spaced shots recover', () => {
@@ -113,4 +136,41 @@ test('running adds random spread to the first shot', (t) => {
     practice.reset();
   }
   assert.equal(random.mock.callCount(), 4);
+});
+
+test('an opposite tap stops a strafe before firing and holding reverses after the stop', () => {
+  for (const direction of [-1, 1]) {
+    const practice = new PracticeSession(defaultRangeTuning);
+    const strafe = { ...idle, moveX: direction, yaw: .7 };
+    advance(practice, 8, strafe);
+    practice.step({ ...idle, yaw: .7 });
+    const { x, z, vx, vz } = practice.player;
+    assert.ok(Math.hypot(vx, vz) > 3);
+
+    const brake = { ...idle, moveX: -direction, yaw: .74 };
+    const shot = practice.step({ ...brake, fire: true }).find(event => event.type === 'shot');
+    assert.ok(shot);
+    assert.equal(Math.hypot(practice.player.vx, practice.player.vz), 0);
+    assert.deepEqual([practice.player.x, practice.player.z], [x, z]);
+    assert.deepEqual(shot.direction, { x: -Math.sin(brake.yaw), y: 0, z: -Math.cos(brake.yaw) });
+
+    practice.step(brake);
+    assert.ok(practice.player.vx * direction < 0);
+    assert.ok(Math.hypot(practice.player.vx, practice.player.vz) < 1);
+  }
+});
+
+test('turning perpendicular keeps momentum while reversing cancels it for either weapon', () => {
+  for (const weapon of ['rifle', 'knife'] as const) {
+    const practice = new PracticeSession(defaultRangeTuning);
+    const run = { ...idle, weapon, moveZ: 1 };
+    advance(practice, 8, run);
+    practice.step({ ...idle, weapon, moveX: 1 });
+    assert.ok(practice.player.vx > 0 && practice.player.vz < 0);
+    advance(practice, 8, run);
+    practice.step({ ...run, moveZ: -1 });
+    assert.equal(Math.hypot(practice.player.vx, practice.player.vz), 0);
+    practice.step({ ...idle, weapon });
+    assert.equal(Math.hypot(practice.player.vx, practice.player.vz), 0);
+  }
 });

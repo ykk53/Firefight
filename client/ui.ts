@@ -1,4 +1,5 @@
 import './style.css';
+import type { Weapon } from '../shared/protocol';
 import { defaultRangeTuning, rangeTuningFields, sanitizeRangeTuning, type RangeStats, type RangeTuning } from '../shared/range';
 
 export interface UISettings {
@@ -33,7 +34,7 @@ export interface UIActions {
   ready(): void;
   leave(): void;
   reload(): void;
-  weapon(): void;
+  weapon(weapon?: Weapon): void;
   menu(open: boolean): void;
   settings(settings: UISettings): void;
   practice?(): void;
@@ -56,7 +57,7 @@ export interface UIModel {
   health?: number;
   ammo?: number;
   reserve?: number;
-  weapon?: 'rifle' | 'knife';
+  weapon?: Weapon;
   mobile?: boolean;
   winner?: boolean | null;
   status?: string;
@@ -83,7 +84,7 @@ const template = `
     </header>
     <main id="home-panel" class="home-panel">
       <h1 class="title" aria-label="Firefight"><span>FIRE</span><span>FIGHT</span></h1>
-      <p class="subtitle">第一人称单挑 <b>1V1</b></p>
+      <p class="subtitle">1V1</p>
       <div class="room-actions">
         <button id="create-room" class="primary-button" type="button">创建房间 <span aria-hidden="true">↗</span></button>
         <form id="join-room" class="join-form">
@@ -112,7 +113,7 @@ const template = `
     </main>
     <footer class="shell-footer">
       <span class="map-name">旧铸造厂 <span>FOUNDRY</span></span>
-      <span id="home-controls"></span>
+      <span id="home-controls" hidden>触控操作</span>
     </footer>
   </section>
   <section id="hud" class="hud" aria-label="对战状态" hidden>
@@ -131,7 +132,19 @@ const template = `
     <div id="hitmarker" class="hitmarker" aria-hidden="true">×</div>
     <div class="hud-bottom">
       <div id="health-readout" class="health-readout"><small>生命</small><strong id="hud-health">100</strong><div class="health-track"><span id="health-fill"></span></div></div>
-      <div class="weapon-readout"><small id="hud-weapon"></small><div><strong id="hud-ammo"></strong><span id="hud-reserve"></span></div></div>
+      <div class="weapon-readout" role="group" aria-label="武器">
+        <div id="weapon-ammo" class="weapon-ammo" role="group" aria-label="步枪弹药">
+          <strong id="hud-ammo"></strong><span aria-hidden="true">/</span><span id="hud-reserve"></span>
+        </div>
+        <div class="weapon-slots">
+          <button id="rifle-slot" class="weapon-slot" type="button" aria-keyshortcuts="1" aria-pressed="true">
+            <kbd aria-hidden="true">1</kbd><span>步枪</span><i class="rifle-icon" aria-hidden="true"></i>
+          </button>
+          <button id="knife-slot" class="weapon-slot" type="button" aria-keyshortcuts="2" aria-pressed="false">
+            <kbd aria-hidden="true">2</kbd><span>匕首</span><i class="knife-icon" aria-hidden="true"></i>
+          </button>
+        </div>
+      </div>
     </div>
   </section>
   <div id="signpost" class="signpost" hidden>
@@ -258,6 +271,8 @@ export class GameUI {
     onClick('copy-code', () => void this.copyCode());
     onClick('touch-reload', () => actions.reload());
     onClick('touch-weapon', () => actions.weapon());
+    onClick('rifle-slot', () => actions.weapon('rifle'));
+    onClick('knife-slot', () => actions.weapon('knife'));
     for (const id of ['practice-tuning', 'settings-practice-tuning']) onClick(id, () => actions.practicePanel?.(true));
     onClick('practice-continue', () => actions.practicePanel?.(false));
     onClick('practice-defaults', () => this.updatePracticeTuning({ ...defaultRangeTuning }));
@@ -305,7 +320,7 @@ export class GameUI {
     elements['settings-practice-tuning'].hidden = !practice;
     write(elements['settings-leave'], practice ? '返回大厅' : '离开房间');
     this.renderControls();
-    write(elements['home-controls'], model.mobile ? '触控操作' : '键鼠操作');
+    elements['home-controls'].hidden = !model.mobile;
     document.documentElement.dataset.input = model.mobile ? 'touch' : 'keyboard';
     node<HTMLButtonElement>('create-room').disabled = Boolean(model.busy);
     node<HTMLButtonElement>('enter-practice').disabled = Boolean(model.busy);
@@ -337,6 +352,9 @@ export class GameUI {
     const active = model.phase === 'playing' || model.phase === 'practice';
     const overlayOpen = !elements.settings.hidden || !elements['practice-panel'].hidden;
     elements['touch-controls'].hidden = !model.mobile || !active || overlayOpen;
+    const canClickWeapon = active && !model.mobile && !overlayOpen;
+    node<HTMLButtonElement>('rifle-slot').disabled = !canClickWeapon;
+    node<HTMLButtonElement>('knife-slot').disabled = !canClickWeapon;
     elements.signpost.hidden = overlayOpen || !['countdown', 'roundEnd', 'paused'].includes(model.phase);
     if (!elements.signpost.hidden) {
       const titles: Partial<Record<UIModel['phase'], string>> = {
@@ -433,9 +451,12 @@ export class GameUI {
     write(elements['hud-health'], String(Math.ceil(health)));
     elements['health-fill'].style.width = `${health}%`;
     const knife = model.weapon === 'knife';
-    write(elements['hud-weapon'], knife ? '匕首' : '步枪');
-    write(elements['hud-ammo'], knife ? '—' : String(model.ammo ?? 0));
-    write(elements['hud-reserve'], knife ? '' : model.phase === 'practice' ? ' / ∞' : ` / ${model.reserve ?? 0}`);
+    elements['rifle-slot'].setAttribute('aria-pressed', String(!knife));
+    elements['knife-slot'].setAttribute('aria-pressed', String(knife));
+    elements['weapon-ammo'].hidden = knife;
+    write(elements['touch-weapon'], knife ? '切枪' : '切刀');
+    write(elements['hud-ammo'], String(model.ammo ?? 0));
+    write(elements['hud-reserve'], model.phase === 'practice' ? '∞' : String(model.reserve ?? 0));
     write(elements['hud-ping'], model.ping === undefined ? '' : `${Math.round(model.ping)} ms`);
   }
 

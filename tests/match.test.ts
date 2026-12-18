@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import type { ClientMessage, PlayerInput, ServerMessage } from '../shared/protocol';
+import { RIFLE_RELOAD_MS } from '../shared/simulation';
 
 type Message<T extends ServerMessage['type']> = Extract<ServerMessage, { type: T }>;
 
@@ -116,6 +117,18 @@ test('invite, authoritative firefight, result, rematch, and reconnect', { timeou
   const wall = await a.receive('impact', ({ projectileId }) => projectileId === covered.projectileId);
   assert.equal(wall.targetId, null);
   assert.equal(wall.zone, null);
+
+  a.input(roundId, { reload: true });
+  const reloading = await a.receive('snapshot', ({ players }) =>
+    players.some((player) => player.id === first.playerId && player.reloading));
+  const loading = reloading.players.find(({ id }) => id === first.playerId)!;
+  assert.ok(loading.reloadRemainingMs && loading.reloadRemainingMs <= RIFLE_RELOAD_MS);
+  a.input(roundId, { weapon: 'knife' });
+  const switched = await a.receive('snapshot', ({ players }) =>
+    players.some((player) => player.id === first.playerId && player.weapon === 'knife'));
+  const knifePlayer = switched.players.find(({ id }) => id === first.playerId)!;
+  assert.equal(knifePlayer.reloadRemainingMs, undefined);
+  assert.equal(knifePlayer.ammo, loading.ammo);
 
   // Move both players into the same side corridor to get a clear in-game shot.
   const strafe = setInterval(() => {

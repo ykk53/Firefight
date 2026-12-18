@@ -213,7 +213,8 @@ export class Room {
       type: 'snapshot', phase: this.phase, round: this.round, roundId: this.roundId,
       remainingMs: timeout > 0 && Number.isFinite(timeout) ? Math.max(0, Math.ceil(timeout - now)) : 0,
       targetScore: this.options.targetScore, winner: this.winner, roundWinner: this.roundWinner,
-      players: [...this.participants.values()].map((player) => player.view),
+      players: [...this.participants.values()].map(({ view, reloadUntil }) =>
+        view.reloading ? { ...view, reloadRemainingMs: Math.max(0, reloadUntil - now) } : view),
     };
     this.broadcast(snapshot);
   }

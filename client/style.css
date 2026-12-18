@@ -158,19 +158,10 @@ button, .touch-controls { -webkit-tap-highlight-color: transparent; }
 
 .title span:last-child { color: var(--accent); }
 .subtitle {
-  display: flex;
-  align-items: center;
-  gap: 11px;
   margin: clamp(20px, 3.6vh, 36px) 0 0;
-  font-size: .84rem;
-  font-weight: 650;
-  letter-spacing: .19em;
-}
-.subtitle b {
   color: var(--accent-light);
-  border-left: 1px solid var(--rule);
-  padding-left: 11px;
   font-size: .75rem;
+  font-weight: 700;
   letter-spacing: .1em;
 }
 
@@ -321,14 +312,61 @@ button, .touch-controls { -webkit-tap-highlight-color: transparent; }
   bottom: max(22px, env(safe-area-inset-bottom));
   display: flex;
   justify-content: space-between;
+  align-items: flex-end;
   filter: drop-shadow(0 2px 6px rgb(0 0 0 / 50%));
 }
 .hud-bottom strong { color: var(--ink); font-size: 2.15rem; line-height: 1.06; font-weight: 850; }
-.health-readout, .weapon-readout { background: rgb(12 18 19 / 75%); border: 1px solid var(--rule); padding: 8px 13px; min-width: 103px; }
+.health-readout { background: rgb(12 18 19 / 75%); border: 1px solid var(--rule); padding: 8px 13px; min-width: 103px; }
 .health-track { height: 3px; background: rgb(255 255 255 / 17%); margin-top: 4px; }
 .health-track span { display: block; height: 100%; width: 100%; background: var(--accent); transition: width 130ms; }
-.weapon-readout { margin-inline-start: auto; text-align: right; }
-#hud-reserve { font-size: .9rem; color: #c8ceca; font-weight: 650; }
+.weapon-readout { display: flex; flex-direction: column; gap: 5px; margin-inline-start: auto; }
+.weapon-ammo {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 112px;
+  padding: 4px 9px;
+  background: linear-gradient(90deg, transparent, rgb(12 18 19 / 82%) 42%);
+  color: #c8ceca;
+  font-size: .9rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+.weapon-slots { display: grid; gap: 3px; }
+.weapon-slot {
+  display: grid;
+  grid-template-columns: 1.1em minmax(2.6em, 1fr) 36px;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid var(--rule);
+  border-inline-end: 2px solid rgb(176 197 196 / 34%);
+  background: rgb(13 21 23 / 83%);
+  color: #b4c0be;
+  font-size: .74rem;
+  font-weight: 700;
+  text-align: left;
+}
+.weapon-slot[aria-pressed="true"] {
+  border-color: rgb(255 154 115 / 40%);
+  border-inline-end-color: var(--accent);
+  background: linear-gradient(110deg, rgb(31 34 31 / 94%), rgb(62 41 32 / 95%));
+  color: var(--ink);
+}
+.weapon-slot:enabled { pointer-events: auto; }
+.weapon-slot:enabled:hover { filter: brightness(1.23); }
+.weapon-slot:disabled { opacity: 1; cursor: default; }
+.weapon-slot kbd { justify-self: center; font: inherit; font-size: .85em; }
+.weapon-slot i { width: 100%; height: 15px; background: currentColor; }
+.weapon-slot[aria-pressed="true"] kbd, .weapon-slot[aria-pressed="true"] i { color: var(--accent-light); }
+.rifle-icon {
+  clip-path: polygon(0 41%, 16% 41%, 16% 23%, 34% 23%, 34% 13%, 48% 13%, 48% 26%, 68% 26%, 68% 39%, 85% 39%, 85% 28%, 91% 28%, 91% 39%, 100% 39%, 100% 51%, 58% 51%, 49% 90%, 36% 90%, 42% 55%, 30% 55%, 25% 76%, 18% 76%, 18% 53%, 0 72%);
+}
+.knife-icon {
+  clip-path: polygon(2% 47%, 30% 47%, 30% 25%, 38% 25%, 38% 45%, 75% 36%, 98% 52%, 80% 72%, 38% 63%, 38% 77%, 30% 77%, 30% 64%, 2% 64%);
+}
 
 .crosshair { --aim-gap: max(var(--crosshair-gap), var(--crosshair-spread, 0px)); position: absolute; top: 50%; left: 50%; opacity: var(--crosshair-opacity); }
 .crosshair i { position: absolute; display: block; background: var(--crosshair-color); box-shadow: var(--crosshair-outline); }
@@ -500,10 +538,11 @@ button, .touch-controls { -webkit-tap-highlight-color: transparent; }
 }
 #touch-reload { right: max(18px, env(safe-area-inset-right)); }
 #touch-weapon { right: max(73px, calc(env(safe-area-inset-right) + 55px)); }
-:root[data-input="touch"] .hud-bottom { top: max(68px, calc(env(safe-area-inset-top) + 52px)); bottom: auto; }
+:root[data-input="touch"] .hud-bottom { top: max(68px, calc(env(safe-area-inset-top) + 52px)); bottom: auto; align-items: flex-start; }
 :root[data-input="touch"] .hud-bottom strong { font-size: 1.6rem; }
-:root[data-input="touch"] .hud-bottom > div { min-width: 72px; padding: 5px 8px; }
+:root[data-input="touch"] .health-readout { min-width: 72px; padding: 5px 8px; }
 :root[data-input="touch"] .hud-bottom small { font-size: .61rem; }
+:root[data-input="touch"] .weapon-ammo { order: 1; padding-block: 2px; }
 
 @keyframes arrive {
   from { opacity: 0; transform: translateY(9px); }

@@ -33,6 +33,7 @@ export type PlayerView = PlayerMotion & {
   connected: boolean;
   ack: number;
   reloading: boolean;
+  reloadRemainingMs?: number;
 };
 
 export type Snapshot = {

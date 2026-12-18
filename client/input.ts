@@ -9,6 +9,7 @@ type InputElements = {
 };
 
 const movementKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+const weaponWheelGapMs = 100;
 
 export class GameInput {
   yaw = 0;
@@ -18,6 +19,7 @@ export class GameInput {
   enabled = false;
   touch = false;
   private keys = new Set<string>();
+  private movementPresses = new Set<string>();
   private move: { id: number; x: number; y: number } | null = null;
   private aim: { id: number; x: number; y: number } | null = null;
   private firePointer: number | null = null;
@@ -26,6 +28,7 @@ export class GameInput {
   private mouseFire = false;
   private pressed = false;
   private reloadPressed = false;
+  private lastWeaponWheel: { time: number; direction: number } | null = null;
 
   constructor(private readonly elements: InputElements, private readonly menu: () => void) {
     const { canvas, touchMove, touchAim, touchFire } = elements;
@@ -44,6 +47,18 @@ export class GameInput {
         this.look(event.movementX, event.movementY, false);
       }
     });
+    document.addEventListener('wheel', (event) => {
+      if (!this.enabled || this.touch || event.ctrlKey || !event.deltaY) return;
+      if (document.pointerLockElement !== canvas && event.target !== canvas) return;
+
+      event.preventDefault();
+      const direction = Math.sign(event.deltaY);
+      const previous = this.lastWeaponWheel;
+      this.lastWeaponWheel = { time: event.timeStamp, direction };
+      if (!previous || direction !== previous.direction || event.timeStamp - previous.time >= weaponWheelGapMs) {
+        this.switchWeapon();
+      }
+    }, { passive: false });
     canvas.addEventListener('mousedown', (event) => {
       if (!this.enabled || this.touch) return;
       if (event.button === 0) {
@@ -88,12 +103,15 @@ export class GameInput {
     if (movementKeys.has(event.code)) {
       event.preventDefault();
       this.keys.add(event.code);
-      if (!event.repeat) this.lockPointer();
+      if (!event.repeat) {
+        this.movementPresses.add(event.code);
+        this.lockPointer();
+      }
     }
     if (event.repeat) return;
     if (event.code === 'KeyR') this.reload();
-    if (event.code === 'Digit1') this.weapon = 'rifle';
-    if (event.code === 'Digit2') this.weapon = 'knife';
+    if (event.code === 'Digit1' || event.code === 'Numpad1') this.weapon = 'rifle';
+    if (event.code === 'Digit2' || event.code === 'Numpad2') this.weapon = 'knife';
   };
 
   private look(x: number, y: number, touch: boolean) {
@@ -173,9 +191,11 @@ export class GameInput {
 
   clear() {
     this.keys.clear();
+    this.movementPresses.clear();
     this.mouseFire = false;
     this.pressed = false;
     this.reloadPressed = false;
+    this.lastWeaponWheel = null;
     this.stopMove();
     this.aim = null;
     this.firePointer = null;
@@ -193,18 +213,26 @@ export class GameInput {
     if (this.enabled) this.reloadPressed = true;
   }
 
-  switchWeapon() {
-    if (this.enabled) this.weapon = this.weapon === 'rifle' ? 'knife' : 'rifle';
+  switchWeapon(weapon: Weapon = this.weapon === 'rifle' ? 'knife' : 'rifle') {
+    if (this.enabled) this.weapon = weapon;
+  }
+
+  private movementAxis(negative: string, negativeArrow: string, positive: string, positiveArrow: string) {
+    const minus = this.keys.has(negative) || this.keys.has(negativeArrow);
+    const plus = this.keys.has(positive) || this.keys.has(positiveArrow);
+    if (minus || plus) return Number(plus) - Number(minus);
+
+    // Keep a tap that started and ended between two simulation ticks for one sample.
+    const tappedMinus = this.movementPresses.has(negative) || this.movementPresses.has(negativeArrow);
+    const tappedPlus = this.movementPresses.has(positive) || this.movementPresses.has(positiveArrow);
+    return Number(tappedPlus) - Number(tappedMinus);
   }
 
   sample(seq: number, roundId: number): PlayerInput {
-    const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft');
-    const right = this.keys.has('KeyD') || this.keys.has('ArrowRight');
-    const back = this.keys.has('KeyS') || this.keys.has('ArrowDown');
-    const forward = this.keys.has('KeyW') || this.keys.has('ArrowUp');
     const enabled = this.enabled;
-    const moveX = enabled ? (this.touch ? this.joystickX : Number(right) - Number(left)) : 0;
-    const moveZ = enabled ? (this.touch ? this.joystickZ : Number(forward) - Number(back)) : 0;
+    const moveX = enabled ? (this.touch ? this.joystickX : this.movementAxis('KeyA', 'ArrowLeft', 'KeyD', 'ArrowRight')) : 0;
+    const moveZ = enabled ? (this.touch ? this.joystickZ : this.movementAxis('KeyS', 'ArrowDown', 'KeyW', 'ArrowUp')) : 0;
+    this.movementPresses.clear();
     const command = {
       seq, roundId, moveX, moveZ, yaw: this.yaw, pitch: this.pitch, weapon: this.weapon,
       fire: enabled && (this.mouseFire || this.firePointer !== null || this.pressed),

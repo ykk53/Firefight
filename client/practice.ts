@@ -87,6 +87,11 @@ export class PracticeSession {
     return this.tick * 1000 / TICK_RATE;
   }
 
+  reloadProgress(now: number): number | null {
+    if (!this.reloadAt) return null;
+    return Math.max(0, Math.min(1, 1 - (this.reloadAt - now) / this.tuning.reloadMs));
+  }
+
   step(input: PlayerInput): PracticeEvent[] {
     this.tick += 1;
     const now = this.timeMs;

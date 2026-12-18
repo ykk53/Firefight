@@ -14,6 +14,7 @@ export const KNIFE_INTERVAL_MS = 540;
 export const MOVE_SPEED = 3.85;
 const ACCELERATION = 20;
 const DECELERATION = 24;
+const COUNTER_BRAKE = 135;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -39,10 +40,15 @@ export function stepMovement(
   const cos = Math.cos(input.yaw);
   const desiredX = (input.moveX * cos - input.moveZ * sin) * speed;
   const desiredZ = (-input.moveX * sin - input.moveZ * cos) * speed;
-  const deltaX = desiredX - position.vx;
-  const deltaZ = desiredZ - position.vz;
+  // A deliberate reversal brakes to rest first. Allow a little aim rotation during the tap.
+  const currentSpeed = Math.hypot(position.vx, position.vz);
+  const desiredSpeed = Math.hypot(desiredX, desiredZ);
+  const braking = desiredSpeed >= MOVE_SPEED * .5 &&
+    position.vx * desiredX + position.vz * desiredZ < -.9 * currentSpeed * desiredSpeed;
+  const deltaX = (braking ? 0 : desiredX) - position.vx;
+  const deltaZ = (braking ? 0 : desiredZ) - position.vz;
   const change = Math.hypot(deltaX, deltaZ);
-  const maximumChange = (input.moveX || input.moveZ ? ACCELERATION : DECELERATION) * dt;
+  const maximumChange = (braking ? COUNTER_BRAKE : desiredSpeed ? ACCELERATION : DECELERATION) * dt;
   const weight = change > maximumChange ? maximumChange / change : 1;
 
   let vx = position.vx + deltaX * weight;

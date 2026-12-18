@@ -8,13 +8,25 @@ import { rangeBoards, rangeDummies, rangeWalls } from '../shared/range';
 
 type Material = THREE.MeshStandardMaterial;
 type Parent = THREE.Group | THREE.Scene;
-type Projectile = { mesh: THREE.Mesh; position: THREE.Vector3; direction: THREE.Vector3; speed: number; remaining: number };
+type Tracer = {
+  trail: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  head: THREE.Sprite;
+  origin: THREE.Vector3;
+  direction: THREE.Vector3;
+  muzzleOffset: THREE.Vector3;
+  start: number;
+  speed: number;
+  range: number;
+  length: number;
+  distance: number;
+  fade: number | null;
+};
 type Spark = { sprite: THREE.Sprite; life: number; size: number };
 type RangeSignal = { material: THREE.MeshBasicMaterial; flash: number };
 type RangeDummy = RangeSignal & { group: THREE.Group; model: THREE.Group; health: THREE.Group; healthFill: THREE.Mesh };
 
-const forward = new THREE.Vector3(0, 0, 1);
 const up = new THREE.Vector3(0, 1, 0);
+const tracerFadeSeconds = .10;
 
 function textureCanvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const canvas = document.createElement('canvas');
@@ -71,6 +83,32 @@ function softTexture(shadow: boolean): THREE.CanvasTexture {
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, 64, 64);
   return new THREE.CanvasTexture(canvas);
+}
+
+function tracerTexture(): THREE.CanvasTexture {
+  const [canvas, ctx] = textureCanvas(64);
+  const glow = ctx.createLinearGradient(0, 0, 64, 0);
+  glow.addColorStop(0, 'rgba(255,87,16,0)');
+  glow.addColorStop(.30, 'rgba(255,107,26,.26)');
+  glow.addColorStop(.44, 'rgba(255,169,60,.85)');
+  glow.addColorStop(.50, '#fff2b6');
+  glow.addColorStop(.56, 'rgba(255,169,60,.85)');
+  glow.addColorStop(.70, 'rgba(255,107,26,.26)');
+  glow.addColorStop(1, 'rgba(255,87,16,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, 64, 64);
+
+  const fade = ctx.createLinearGradient(0, 0, 0, 64);
+  fade.addColorStop(0, '#fff');
+  fade.addColorStop(.30, 'rgba(255,255,255,.77)');
+  fade.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.globalCompositeOperation = 'destination-in';
+  ctx.fillStyle = fade;
+  ctx.fillRect(0, 0, 64, 64);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
 }
 
 function mat(color: number, map?: THREE.Texture, metalness = 0.05): Material {
@@ -950,9 +988,20 @@ export class ArenaView {
   private readonly avatarShadow: THREE.Mesh;
   private readonly flare: THREE.Sprite;
   private readonly flashTexture = softTexture(false);
-  private readonly tracerGeometry = new THREE.BoxGeometry(.021, .021, 1);
-  private readonly tracerMaterial = new THREE.MeshBasicMaterial({ color: 0xffcf86, transparent: true, opacity: .87, toneMapped: false });
-  private readonly tracers = new Map<number, Projectile>();
+  private readonly tracerGeometry = new THREE.PlaneGeometry(1, 1);
+  private readonly tracerMaterial = new THREE.MeshBasicMaterial({
+    map: tracerTexture(), transparent: true, depthWrite: false, toneMapped: false,
+  });
+  private readonly tracerHeadMaterial = new THREE.SpriteMaterial({
+    map: this.flashTexture, color: 0xffc574, blending: THREE.AdditiveBlending,
+    transparent: true, depthWrite: false, toneMapped: false,
+  });
+  private readonly tracers = new Map<number, Tracer>();
+  private readonly tracerTail = new THREE.Vector3();
+  private readonly tracerAxis = new THREE.Vector3();
+  private readonly tracerSide = new THREE.Vector3();
+  private readonly tracerNormal = new THREE.Vector3();
+  private readonly tracerBasis = new THREE.Matrix4();
   private readonly sparks: Spark[] = [];
   private width = 0;
   private height = 0;
@@ -1062,18 +1111,27 @@ export class ArenaView {
     if (event.weapon !== 'rifle') return;
     if (local && event.recoil) this.rifleKick = { offset: event.recoil, firedAt: now };
     const direction = new THREE.Vector3(event.direction.x, event.direction.y, event.direction.z);
-    const position = new THREE.Vector3(event.origin.x, event.origin.y, event.origin.z);
-    const mesh = new THREE.Mesh(this.tracerGeometry, this.tracerMaterial);
-    if (local) position.addScaledVector(direction, .72);
-    mesh.position.copy(position);
-    mesh.quaternion.setFromUnitVectors(forward, direction);
-    mesh.scale.z = local ? .52 : .95;
-    this.world.add(mesh);
-    this.tracers.set(event.projectileId, { mesh, position, direction, speed: event.speed, remaining: event.range });
+    const origin = new THREE.Vector3(event.origin.x, event.origin.y, event.origin.z);
+    const right = new THREE.Vector3().crossVectors(direction, up).normalize();
+    const muzzleOffset = new THREE.Vector3().crossVectors(right, direction).multiplyScalar(local ? -.18 : -.28)
+      .addScaledVector(right, local ? .24 : .15);
+    const start = local ? .80 : .58;
+    const trail = new THREE.Mesh(this.tracerGeometry, this.tracerMaterial.clone());
+    const head = new THREE.Sprite(this.tracerHeadMaterial);
+    this.world.add(trail, head);
+    this.tracers.set(event.projectileId, {
+      trail, head, origin, direction, muzzleOffset, start, speed: event.speed, range: event.range,
+      length: THREE.MathUtils.clamp(event.speed * .05, .75, 5.4), distance: start, fade: null,
+    });
   }
 
   impact(event: ImpactEvent): void {
-    this.removeTracer(event.projectileId);
+    const tracer = this.tracers.get(event.projectileId);
+    if (tracer) {
+      const distance = this.tracerAxis.set(event.point.x, event.point.y, event.point.z).sub(tracer.origin).dot(tracer.direction);
+      tracer.distance = THREE.MathUtils.clamp(distance, 0, tracer.range);
+      tracer.fade = tracerFadeSeconds;
+    }
     if (this.rangeActive && this.range && event.targetId) {
       const signal = this.range.signals.get(event.targetId) ?? this.range.dummies.get(event.targetId);
       if (signal) signal.flash = .24;
@@ -1129,6 +1187,7 @@ export class ArenaView {
       this.camera.lookAt(-3.1, 3.2, -12);
     }
     if (this.rangeActive) this.updateRange(rangeActors, dt);
+    this.updateTracers(dt);
 
     this.renderer.clear();
     this.renderer.render(this.world, this.camera);
@@ -1279,15 +1338,6 @@ export class ArenaView {
     this.recoil = THREE.MathUtils.damp(this.recoil, 0, 18, dt);
     this.opponentRecoil = THREE.MathUtils.damp(this.opponentRecoil, 0, 16, dt);
     this.flashTime = Math.max(0, this.flashTime - dt);
-    for (const [id, tracer] of this.tracers) {
-      const traveled = tracer.speed * dt;
-      tracer.remaining -= traveled;
-      if (tracer.remaining <= 0) this.removeTracer(id);
-      else {
-        tracer.position.addScaledVector(tracer.direction, traveled);
-        tracer.mesh.position.copy(tracer.position);
-      }
-    }
     for (let i = this.sparks.length - 1; i >= 0; i -= 1) {
       const spark = this.sparks[i];
       spark.life -= dt;
@@ -1301,10 +1351,53 @@ export class ArenaView {
     }
   }
 
+  private updateTracers(dt: number): void {
+    const { tracerTail: tail, tracerAxis: axis, tracerSide: side, tracerNormal: normal } = this;
+    for (const [id, tracer] of this.tracers) {
+      if (tracer.fade === null) {
+        tracer.distance = Math.min(tracer.range, tracer.distance + tracer.speed * dt);
+        if (tracer.distance === tracer.range) tracer.fade = tracerFadeSeconds;
+      } else {
+        tracer.fade -= dt;
+        if (tracer.fade <= 0) {
+          this.removeTracer(id);
+          continue;
+        }
+      }
+
+      const { trail, head, origin, direction, muzzleOffset, start, distance, fade } = tracer;
+      const tailDistance = Math.max(start, distance - tracer.length);
+      // The visual path leaves the weapon and converges with the shot's eye-origin ray.
+      head.visible = fade === null;
+      head.position.copy(origin).addScaledVector(direction, distance);
+      if (head.visible) head.position.addScaledVector(muzzleOffset, Math.max(0, 1 - (distance - start) / 6));
+      head.scale.setScalar(THREE.MathUtils.clamp(head.position.distanceTo(this.camera.position) * .018, .10, .32));
+      tail.copy(origin).addScaledVector(direction, tailDistance)
+        .addScaledVector(muzzleOffset, Math.max(0, 1 - (tailDistance - start) / 6));
+
+      trail.position.lerpVectors(tail, head.position, .5);
+      axis.subVectors(head.position, tail);
+      normal.subVectors(this.camera.position, trail.position);
+      side.crossVectors(axis, normal);
+      trail.visible = distance > tailDistance && side.lengthSq() > 1e-10;
+      if (!trail.visible) continue;
+
+      const length = axis.length();
+      const width = THREE.MathUtils.clamp(normal.length() * .017, .11, .34);
+      axis.divideScalar(length);
+      side.normalize();
+      normal.crossVectors(side, axis);
+      trail.quaternion.setFromRotationMatrix(this.tracerBasis.makeBasis(side, axis, normal));
+      trail.scale.set(width, length, 1);
+      trail.material.opacity = (fade ?? tracerFadeSeconds) / tracerFadeSeconds;
+    }
+  }
+
   private removeTracer(id: number): void {
-    const projectile = this.tracers.get(id);
-    if (projectile) {
-      this.world.remove(projectile.mesh);
+    const tracer = this.tracers.get(id);
+    if (tracer) {
+      this.world.remove(tracer.trail, tracer.head);
+      tracer.trail.material.dispose();
       this.tracers.delete(id);
     }
   }

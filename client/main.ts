@@ -279,7 +279,7 @@ function connect(message: Entry) {
   window.clearTimeout(retryTimer);
   entry = message;
   opening = true;
-  const url = new URL('/ws', location.href);
+  const url = new URL('ws', new URL(import.meta.env.BASE_URL, location.href));
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const connection = new WebSocket(url);
   socket = connection;

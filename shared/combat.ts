@@ -1,9 +1,10 @@
 import { obstacles, type Box } from './arena';
-import { EYE_HEIGHT, type AimOffset, type HitZone, type PlayerMotion, type PlayerView, type Vector } from './protocol';
+import { EYE_HEIGHT, type AimOffset, type HitZone, type PlayerMotion, type PlayerView, type ShotEvent, type Vector } from './protocol';
 import { MOVE_SPEED } from './simulation';
 
 type Hit = { fraction: number; targetId: string | null; zone: HitZone | null };
 type HitBox = Box & { zone: HitZone };
+type KnifeHit = Hit & { point: Vector; damage: number };
 
 const hitBoxes: HitBox[] = [
   { x: 0, y: 1.65, z: 0, width: 0.31, height: 0.32, depth: 0.3, zone: 'head' },
@@ -22,6 +23,8 @@ const axes = [
 
 export const zoneDamage: Record<HitZone, number> = { head: 100, chest: 34, abdomen: 30, limbs: 22 };
 
+const knifeAimCosine = Math.cos(24 * Math.PI / 180);
+const knifeRearCosine = Math.cos(Math.PI / 4);
 const centered = { x: 0, y: 0 };
 const recoilRecoveryMs = 260;
 const horizontalKick = [.006, .011, .014, -.011, -.017, -.009, .012, .017];
@@ -47,7 +50,7 @@ export function aimDirection(player: PlayerMotion, offset: AimOffset = centered)
 
 export function rifleSpread(player: PlayerMotion): number {
   const speed = Math.min(1, Math.hypot(player.vx, player.vz) / MOVE_SPEED);
-  return .045 * speed ** 2;
+  return .072 * speed ** 2;
 }
 
 export function recoverRecoil(recoil: AimOffset, elapsedMs: number): AimOffset {
@@ -157,4 +160,48 @@ export function firstContact(
     }
   }
   return hit;
+}
+
+export function knifeContact(
+  shot: Extract<ShotEvent, { weapon: 'knife' }>,
+  players: readonly PlayerView[],
+  trace: (start: Vector, end: Vector) => Hit | null = (start, end) => firstContact(start, end, players, shot.playerId),
+): KnifeHit | null {
+  const { origin, direction, range } = shot;
+  let hit = trace(origin, advance(origin, direction, range));
+  let hitDirection = direction;
+
+  if (!hit?.targetId) {
+    let nearest = Infinity;
+    const aimSlope = direction.y / Math.hypot(direction.x, direction.z);
+
+    for (const player of players) {
+      if (player.id === shot.playerId || player.hp <= 0) continue;
+      const x = player.x - origin.x;
+      const z = player.z - origin.z;
+      // Keep the contact near the aimed height within the torso and head hitboxes.
+      const aimHeight = origin.y + aimSlope * Math.hypot(x, z);
+      const y = Math.max(1.3, Math.min(1.65, aimHeight)) - origin.y;
+      const distance = Math.hypot(x, y, z);
+      if (distance === 0 || x * direction.x + y * direction.y + z * direction.z < distance * knifeAimCosine) continue;
+
+      const towardPlayer = { x: x / distance, y: y / distance, z: z / distance };
+      const contact = trace(origin, advance(origin, towardPlayer, range));
+      if (contact?.targetId !== player.id || contact.fraction >= nearest) continue;
+      nearest = contact.fraction;
+      hit = contact;
+      hitDirection = towardPlayer;
+    }
+  }
+
+  if (!hit) return null;
+  const point = advance(origin, hitDirection, range * hit.fraction);
+  const target = players.find(({ id }) => id === hit.targetId);
+  if (!target) return { ...hit, point, damage: 0 };
+
+  const x = origin.x - target.x;
+  const z = origin.z - target.z;
+  const rearProjection = Math.sin(target.yaw) * x + Math.cos(target.yaw) * z;
+  const backstab = rearProjection > Math.hypot(x, z) * knifeRearCosine;
+  return { ...hit, point, damage: backstab ? 100 : 50 };
 }

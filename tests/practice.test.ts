@@ -99,6 +99,52 @@ test('practice switches to the knife during a reload and can hit a dummy', () =>
   assert.equal(practice.player.weapon, 'rifle');
 });
 
+test('practice knife tolerates off-center swings and only kills in one hit from behind', () => {
+  const practice = new PracticeSession(defaultRangeTuning);
+  const dummy = rangeDummies[0];
+  const swing = { ...idle, weapon: 'knife', fire: true } as const;
+  const offset = Math.PI / 9;
+
+  Object.assign(practice.player, { x: dummy.x, z: dummy.z + 2 });
+  practice.step({ ...swing, yaw: offset });
+  assert.equal(practice.actors[0].hp, 50);
+
+  practice.reset();
+  Object.assign(practice.player, { x: dummy.x + 1.5, z: dummy.z });
+  practice.step({ ...swing, yaw: Math.PI / 2 });
+  assert.equal(practice.actors[0].hp, 50);
+
+  practice.reset();
+  Object.assign(practice.player, { x: dummy.x, z: dummy.z - 2 });
+  const events = practice.step({ ...swing, yaw: Math.PI + offset });
+  assert.equal(events.find((event) => event.type === 'impact')?.targetId, dummy.id);
+  assert.equal(practice.actors[0].hp, 0);
+  assert.equal(practice.stats.lastDamage, 100);
+  assert.equal(practice.stats.downs, 1);
+});
+
+test('practice knife respects range, swing angle, and walls', () => {
+  const practice = new PracticeSession(defaultRangeTuning);
+  const dummy = rangeDummies[0];
+  const swing = { ...idle, weapon: 'knife', fire: true } as const;
+
+  Object.assign(practice.player, { x: dummy.x, z: dummy.z + 2.5 });
+  practice.step({ ...swing, yaw: Math.PI / 9 });
+  assert.equal(practice.actors[0].hp, 100);
+
+  practice.reset();
+  Object.assign(practice.player, { x: dummy.x, z: dummy.z + 1.4 });
+  practice.step({ ...swing, yaw: Math.PI / 5 });
+  assert.equal(practice.actors[0].hp, 100);
+
+  practice.reset();
+  Object.assign(practice.player, { x: 7.3, z: dummy.z });
+  practice.actors[0].x = 8.75;
+  const events = practice.step({ ...swing, yaw: -Math.PI / 2 + Math.PI / 9 });
+  assert.equal(events.find((event) => event.type === 'impact')?.targetId, null);
+  assert.equal(practice.actors[0].hp, 100);
+});
+
 test('rifle bursts climb and change direction while spaced shots recover', () => {
   const practice = new PracticeSession(defaultRangeTuning);
   const fire = { ...idle, fire: true };
@@ -130,7 +176,7 @@ test('running adds random spread to the first shot', (t) => {
     advance(practice, 8, run);
     const shot = practice.step({ ...run, fire: true }).find((event) => event.type === 'shot');
     assert.ok(shot);
-    assert.ok(shot.direction[axis] > .02);
+    assert.ok(Math.abs(shot.direction[axis] / -shot.direction.z - .036) < 1e-10);
     assert.ok(Math.abs(shot.direction[axis === 'x' ? 'y' : 'x']) < 1e-10);
     assert.ok(Math.abs(Math.hypot(...Object.values(shot.direction)) - 1) < 1e-10);
     practice.reset();
@@ -173,4 +219,9 @@ test('turning perpendicular keeps momentum while reversing cancels it for either
     practice.step({ ...idle, weapon });
     assert.equal(Math.hypot(practice.player.vx, practice.player.vz), 0);
   }
+
+  const practice = new PracticeSession(defaultRangeTuning);
+  advance(practice, 8, { ...idle, weapon: 'knife', moveZ: 1 });
+  practice.step({ ...idle, weapon: 'rifle', moveZ: -1 });
+  assert.equal(Math.hypot(practice.player.vx, practice.player.vz), 0);
 });

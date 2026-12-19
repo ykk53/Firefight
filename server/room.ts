@@ -15,20 +15,19 @@ import {
 import {
   BULLET_RANGE,
   BULLET_SPEED,
-  KNIFE_INTERVAL_MS,
   KNIFE_RANGE,
   RIFLE_MAGAZINE,
-  RIFLE_RELOAD_MS,
   RIFLE_RESERVE,
-  RIFLE_SHOT_INTERVAL_MS,
   stepMovement,
+  stepWeapons,
+  type WeaponTimers,
 } from '../shared/simulation';
-import { advance, aimDirection, eyePosition, firstContact, RifleRecoil, zoneDamage } from '../shared/combat';
+import { advance, aimDirection, eyePosition, firstContact, knifeContact, RifleRecoil, zoneDamage } from '../shared/combat';
 
 const RECONNECT_MS = 20_000;
 const INTERMISSION_MS = 1600;
 const INPUT_MAX_AGE_MS = 300;
-const MAX_INPUT_QUEUE = 8;
+const MAX_PENDING_ACTIONS = 8;
 
 type RoomOptions = { countdownMs: number; roundMs: number; targetScore: number };
 type Projectile = { shot: ShotEvent; point: Vector; remaining: number };
@@ -38,12 +37,11 @@ export type Participant = {
   token: string;
   socket: WebSocket | null;
   disconnectUntil: number;
-  inputs: PlayerInput[];
+  actions: PlayerInput[];
   input: PlayerInput | null;
   inputAt: number;
   latestSequence: number;
-  nextAttackAt: number;
-  reloadUntil: number;
+  weaponTimers: WeaponTimers;
   rifleRecoil: RifleRecoil;
 };
 
@@ -56,7 +54,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 function clearInput(player: Participant): void {
-  player.inputs.length = 0;
+  player.actions.length = 0;
   player.input = null;
   player.inputAt = 0;
   player.view.ack = player.latestSequence;
@@ -110,7 +108,8 @@ export class Room {
     };
     const player: Participant = {
       view, token: randomBytes(24).toString('base64url'), socket, disconnectUntil: 0,
-      inputs: [], input: null, inputAt: 0, latestSequence: 0, nextAttackAt: 0, reloadUntil: 0,
+      actions: [], input: null, inputAt: 0, latestSequence: 0,
+      weaponTimers: { attackAt: 0, reloadAt: 0 },
       rifleRecoil: new RifleRecoil(),
     };
     this.participants.set(view.id, player);
@@ -166,15 +165,23 @@ export class Room {
         !finite(input.yaw) || !finite(input.pitch) ||
         (input.weapon !== 'rifle' && input.weapon !== 'knife')) return;
 
-    player.latestSequence = input.seq;
-    player.inputAt = now;
-    if (player.inputs.length >= MAX_INPUT_QUEUE) player.inputs.shift();
-    player.inputs.push({
+    const command: PlayerInput = {
       seq: input.seq, roundId: this.roundId, yaw: input.yaw % (2 * Math.PI),
       pitch: clamp(input.pitch, -1.48, 1.48),
       moveX: clamp(input.moveX, -1, 1), moveZ: clamp(input.moveZ, -1, 1),
       fire: input.fire === true, reload: input.reload === true, weapon: input.weapon,
-    });
+    };
+    // Keep discrete actions with their original aim even when a release or a burst
+    // of movement packets arrives before the next simulation tick.
+    const pressed = command.fire && !player.input?.fire;
+    const switched = command.weapon !== (player.input?.weapon ?? player.view.weapon);
+    if (pressed || switched || command.reload) {
+      if (player.actions.length >= MAX_PENDING_ACTIONS) player.actions.shift();
+      player.actions.push(command);
+    }
+    player.input = command;
+    player.latestSequence = command.seq;
+    player.inputAt = now;
   }
 
   step(now: number): void {
@@ -213,8 +220,13 @@ export class Room {
       type: 'snapshot', phase: this.phase, round: this.round, roundId: this.roundId,
       remainingMs: timeout > 0 && Number.isFinite(timeout) ? Math.max(0, Math.ceil(timeout - now)) : 0,
       targetScore: this.options.targetScore, winner: this.winner, roundWinner: this.roundWinner,
-      players: [...this.participants.values()].map(({ view, reloadUntil }) =>
-        view.reloading ? { ...view, reloadRemainingMs: Math.max(0, reloadUntil - now) } : view),
+      players: [...this.participants.values()].map(({ view, weaponTimers }) => ({
+        ...view,
+        reloadRemainingMs: view.reloading ? Math.max(0, weaponTimers.reloadAt - now) : undefined,
+      })),
+      projectiles: this.projectiles.map(({ shot, remaining }) => ({
+        projectileId: shot.projectileId, traveled: shot.range - remaining,
+      })),
     };
     this.broadcast(snapshot);
   }
@@ -259,8 +271,7 @@ export class Room {
       pitch: 0, hp: 100, ammo: RIFLE_MAGAZINE, reserve: RIFLE_RESERVE,
       weapon: 'rifle', ready: false, reloading: false,
     });
-    player.nextAttackAt = 0;
-    player.reloadUntil = 0;
+    player.weaponTimers = { attackAt: 0, reloadAt: 0 };
     player.rifleRecoil.reset();
   }
 
@@ -289,62 +300,49 @@ export class Room {
   }
 
   private move(player: Participant, now: number): void {
-    const { view } = player;
-    const input = player.inputs.shift();
-    if (input) {
-      player.input = input;
-      view.ack = input.seq;
-    }
-
-    const current = player.input && now - player.inputAt <= INPUT_MAX_AGE_MS ? player.input : null;
-    if (!current) {
-      if (player.input) clearInput(player);
+    const { view, input: current } = player;
+    if (!current) return;
+    if (now - player.inputAt > INPUT_MAX_AGE_MS) {
+      clearInput(player);
       return;
     }
-    if (view.weapon !== current.weapon) {
-      view.weapon = current.weapon;
-      player.reloadUntil = 0;
-      view.reloading = false;
-    }
-    Object.assign(view, stepMovement(view, current, view.weapon, TICK_SECONDS));
+    // A packet burst describes one current movement state, never extra simulation time.
+    view.ack = current.seq;
+    Object.assign(view, stepMovement(view, current, current.weapon, TICK_SECONDS));
   }
 
   private weapons(
     player: Participant, now: number, views: PlayerView[], damage: Map<string, number>,
   ): void {
-    const { view, input } = player;
-    if (player.reloadUntil && now >= player.reloadUntil) {
-      const count = Math.min(RIFLE_MAGAZINE - view.ammo, view.reserve);
-      view.ammo += count;
-      view.reserve -= count;
-      view.reloading = false;
-      player.reloadUntil = 0;
-    }
-    if (!input) return;
-    if (view.weapon === 'rifle' && input.reload && !view.reloading && view.ammo < RIFLE_MAGAZINE &&
-        view.reserve > 0) {
-      player.reloadUntil = now + RIFLE_RELOAD_MS;
-      view.reloading = true;
-    }
-    if (!input.fire || view.reloading || now < player.nextAttackAt) return;
-    if (view.weapon === 'rifle' && view.ammo === 0) return;
+    const { input, actions } = player;
+    for (const action of actions) this.applyWeaponInput(player, action, now, views, damage);
+    if (input !== actions.at(-1)) this.applyWeaponInput(player, input, now, views, damage);
+    if (input) input.reload = false;
+    actions.length = 0;
+  }
 
-    const aim = view.weapon === 'rifle'
-      ? { weapon: view.weapon, ...player.rifleRecoil.fire(view, now) }
-      : { weapon: view.weapon, direction: aimDirection(view) };
+  private applyWeaponInput(
+    player: Participant, input: PlayerInput | null, now: number, views: PlayerView[], damage: Map<string, number>,
+  ): void {
+    const { view } = player;
+    const weapon = stepWeapons(view, player.weaponTimers, input, now);
+    if (!input || !weapon) return;
+
+    const pose = { ...view, yaw: input.yaw, pitch: input.pitch };
+
+    const aim = weapon === 'rifle'
+      ? { weapon, ...player.rifleRecoil.fire(pose, now) }
+      : { weapon, direction: aimDirection(pose) };
     const shot: ShotEvent = {
       type: 'shot', roundId: this.roundId, projectileId: ++this.projectileId,
       ...aim, playerId: view.id, origin: eyePosition(view),
       speed: aim.weapon === 'rifle' ? BULLET_SPEED : 0,
       range: aim.weapon === 'rifle' ? BULLET_RANGE : KNIFE_RANGE,
     };
-    this.broadcast(shot);
     if (shot.weapon === 'rifle') {
-      view.ammo -= 1;
-      player.nextAttackAt = now + RIFLE_SHOT_INTERVAL_MS;
       this.projectiles.push({ shot, point: shot.origin, remaining: shot.range });
     } else {
-      player.nextAttackAt = now + KNIFE_INTERVAL_MS;
+      this.broadcast(shot);
       this.hitAlong(shot, shot.origin, shot.range, views, damage);
     }
   }
@@ -352,7 +350,8 @@ export class Room {
   private fly(views: PlayerView[], damage: Map<string, number>): void {
     this.projectiles = this.projectiles.filter((projectile) => {
       const distance = Math.min(projectile.remaining, projectile.shot.speed * TICK_SECONDS);
-      if (this.hitAlong(projectile.shot, projectile.point, distance, views, damage)) return false;
+      const firstSegment = projectile.remaining === projectile.shot.range;
+      if (this.hitAlong(projectile.shot, projectile.point, distance, views, damage, firstSegment)) return false;
       projectile.point = advance(projectile.point, projectile.shot.direction, distance);
       projectile.remaining -= distance;
       return projectile.remaining > 0;
@@ -361,18 +360,22 @@ export class Room {
 
   private hitAlong(
     shot: ShotEvent, start: Vector, distance: number, views: PlayerView[], damage: Map<string, number>,
+    firstSegment = false,
   ): boolean {
-    const end = advance(start, shot.direction, distance);
-    const hit = firstContact(start, end, views, shot.playerId);
+    const knifeHit = shot.weapon === 'knife' ? knifeContact(shot, views) : null;
+    const hit = shot.weapon === 'knife' ? knifeHit
+      : firstContact(start, advance(start, shot.direction, distance), views, shot.playerId);
+    const traveled = distance * (hit?.fraction ?? 1);
+    if (firstSegment) this.broadcast({ ...shot, traveled });
     if (!hit) return false;
 
     if (hit.targetId && hit.zone) {
-      const points = shot.weapon === 'knife' ? 50 : zoneDamage[hit.zone];
+      const points = knifeHit?.damage ?? zoneDamage[hit.zone];
       damage.set(hit.targetId, (damage.get(hit.targetId) ?? 0) + points);
     }
     const impact: ImpactEvent = {
       type: 'impact', playerId: shot.playerId, roundId: shot.roundId, projectileId: shot.projectileId,
-      targetId: hit.targetId, point: advance(start, shot.direction, distance * hit.fraction),
+      targetId: hit.targetId, point: knifeHit?.point ?? advance(start, shot.direction, traveled),
       zone: shot.weapon === 'rifle' ? hit.zone : null,
     };
     this.broadcast(impact);

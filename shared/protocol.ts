@@ -36,6 +36,8 @@ export type PlayerView = PlayerMotion & {
   reloadRemainingMs?: number;
 };
 
+export type ProjectileProgress = { projectileId: number; traveled: number };
+
 export type Snapshot = {
   type: 'snapshot';
   phase: Phase;
@@ -46,6 +48,7 @@ export type Snapshot = {
   winner: string | null;
   roundWinner: string | null;
   players: PlayerView[];
+  projectiles?: ProjectileProgress[];
 };
 
 export type ShotEvent = {
@@ -57,6 +60,7 @@ export type ShotEvent = {
   direction: Vector;
   speed: number;
   range: number;
+  traveled?: number;
 } & ({ weapon: 'rifle'; recoil: AimOffset } | { weapon: 'knife' });
 
 export type ImpactEvent = {

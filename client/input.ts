@@ -31,7 +31,11 @@ export class GameInput {
   private reloadPressed = false;
   private lastWeaponWheel: { time: number; direction: number } | null = null;
 
-  constructor(private readonly elements: InputElements, private readonly menu: () => void) {
+  constructor(
+    private readonly elements: InputElements,
+    private readonly menu: () => void,
+    private readonly fireChanged: () => void,
+  ) {
     const { canvas, touchMove, touchAim, touchFire } = elements;
     window.addEventListener('keydown', this.keyDown);
     window.addEventListener('keyup', (event) => this.keys.delete(event.code));
@@ -62,14 +66,17 @@ export class GameInput {
     }, { passive: false });
     canvas.addEventListener('mousedown', (event) => {
       if (!this.enabled || this.touch) return;
-      if (event.button === 0) {
+      if (event.button === 0 && !this.mouseFire) {
         this.mouseFire = true;
         this.pressed = true;
+        this.fireChanged();
         this.lockPointer();
       }
     });
     window.addEventListener('mouseup', (event) => {
-      if (event.button === 0) this.mouseFire = false;
+      if (event.button !== 0 || !this.mouseFire) return;
+      this.mouseFire = false;
+      this.fireChanged();
     });
     canvas.addEventListener('contextmenu', (event) => event.preventDefault());
 
@@ -87,6 +94,7 @@ export class GameInput {
       touchFire.setPointerCapture(event.pointerId);
       this.firePointer = event.pointerId;
       this.pressed = true;
+      this.fireChanged();
       if (!this.aim) this.aim = { id: event.pointerId, x: event.clientX, y: event.clientY };
       touchFire.classList.add('is-held');
     });
@@ -193,6 +201,7 @@ export class GameInput {
       this.firePointer = null;
       this.elements.touchFire.classList.remove('is-held');
       if (event.type === 'pointercancel') this.pressed = false;
+      this.fireChanged();
     }
   }
 
@@ -207,6 +216,7 @@ export class GameInput {
   }
 
   clear() {
+    const firing = this.mouseFire || this.firePointer !== null;
     this.keys.clear();
     this.movementPresses.clear();
     this.mouseFire = false;
@@ -217,6 +227,7 @@ export class GameInput {
     this.aim = null;
     this.firePointer = null;
     this.elements.touchFire.classList.remove('is-held');
+    if (firing) this.fireChanged();
   }
 
   reset(yaw: number, pitch: number, weapon: Weapon) {
@@ -245,11 +256,12 @@ export class GameInput {
     return Number(tappedPlus) - Number(tappedMinus);
   }
 
-  sample(seq: number, roundId: number): PlayerInput {
+  sample(seq: number, roundId: number, source: 'tick' | 'trigger' = 'tick'): PlayerInput {
     const enabled = this.enabled;
     const moveX = enabled ? (this.touch ? this.joystickX : this.movementAxis('KeyA', 'ArrowLeft', 'KeyD', 'ArrowRight')) : 0;
     const moveZ = enabled ? (this.touch ? this.joystickZ : this.movementAxis('KeyS', 'ArrowDown', 'KeyW', 'ArrowUp')) : 0;
-    this.movementPresses.clear();
+    // A trigger packet must not consume a brief movement tap before local prediction.
+    if (source === 'tick') this.movementPresses.clear();
     const command = {
       seq, roundId, moveX, moveZ, yaw: this.yaw, pitch: this.pitch, weapon: this.weapon,
       fire: enabled && (this.mouseFire || this.firePointer !== null || this.pressed),

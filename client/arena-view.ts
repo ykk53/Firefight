@@ -3,7 +3,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { obstacles, type ArenaObstacle } from '../shared/arena';
 import { recoverRecoil, rifleSpread } from '../shared/combat';
-import { EYE_HEIGHT, type AimOffset, type ImpactEvent, type PlayerView, type ShotEvent, type Weapon } from '../shared/protocol';
+import { EYE_HEIGHT, type AimOffset, type ImpactEvent, type PlayerView, type ProjectileProgress, type ShotEvent, type Weapon } from '../shared/protocol';
 import { rangeBoards, rangeDummies, rangeWalls } from '../shared/range';
 
 type Material = THREE.MeshStandardMaterial;
@@ -13,13 +13,15 @@ type Tracer = {
   head: THREE.Sprite;
   origin: THREE.Vector3;
   direction: THREE.Vector3;
-  muzzleOffset: THREE.Vector3;
+  muzzleOffset: THREE.Vector3 | null;
   start: number;
   speed: number;
   range: number;
   length: number;
   distance: number;
+  confirmedDistance: number | null;
   fade: number | null;
+  updatedAt: number;
 };
 type Spark = { sprite: THREE.Sprite; life: number; size: number };
 type RangeSignal = { material: THREE.MeshBasicMaterial; flash: number };
@@ -1007,14 +1009,13 @@ export class ArenaView {
   private height = 0;
   private quality: 'low' | 'high' = 'high';
   private elapsed = 0;
-  private recoil = 0;
+  private rifleFireAt = -Infinity;
   private knifeAttackAt: number | null = null;
   private knifeDraw = 0;
   private lastWeaponTime: number | null = null;
   private lastReloadPose: number | null = null;
   private recoilScale = 1;
   private rifleKick: { offset: AimOffset; firedAt: number } | null = null;
-  private flashTime = 0;
   private opponentRecoil = 0;
   private fall = 0;
 
@@ -1102,35 +1103,58 @@ export class ArenaView {
       this.knifeAttackAt = now;
       return;
     }
-    this.recoil = 1;
-    this.flashTime = .075;
+    this.rifleFireAt = now;
   }
 
   shot(event: ShotEvent, local: boolean, now = performance.now()): void {
     if (!local) this.opponentRecoil = 1;
     if (event.weapon !== 'rifle') return;
-    if (local && event.recoil) this.rifleKick = { offset: event.recoil, firedAt: now };
+    if (local) this.rifleKick = { offset: event.recoil, firedAt: now };
+    // Older servers omit flight progress. Only show their confirmed impacts.
+    if (!this.rangeActive && event.traveled === undefined) return;
     const direction = new THREE.Vector3(event.direction.x, event.direction.y, event.direction.z);
     const origin = new THREE.Vector3(event.origin.x, event.origin.y, event.origin.z);
-    const right = new THREE.Vector3().crossVectors(direction, up).normalize();
-    const muzzleOffset = new THREE.Vector3().crossVectors(right, direction).multiplyScalar(local ? -.18 : -.28)
-      .addScaledVector(right, local ? .24 : .15);
-    const start = local ? .80 : .58;
+    let muzzleOffset: THREE.Vector3 | null = null;
+    if (this.rangeActive) {
+      const right = new THREE.Vector3().crossVectors(direction, up).normalize();
+      muzzleOffset = new THREE.Vector3().crossVectors(right, direction).multiplyScalar(-.18).addScaledVector(right, .24);
+    }
+    const confirmedDistance = event.traveled ?? null;
+    const limit = confirmedDistance ?? event.range;
+    const start = Math.min(limit, local ? .80 : .58);
     const trail = new THREE.Mesh(this.tracerGeometry, this.tracerMaterial.clone());
     const head = new THREE.Sprite(this.tracerHeadMaterial);
+    this.removeTracer(event.projectileId);
     this.world.add(trail, head);
     this.tracers.set(event.projectileId, {
       trail, head, origin, direction, muzzleOffset, start, speed: event.speed, range: event.range,
-      length: THREE.MathUtils.clamp(event.speed * .05, .75, 5.4), distance: start, fade: null,
+      length: THREE.MathUtils.clamp(event.speed * .05, .75, 5.4),
+      distance: Math.min(limit, start + .28), confirmedDistance, fade: null, updatedAt: now,
     });
   }
 
-  impact(event: ImpactEvent): void {
+  syncProjectiles(projectiles: readonly ProjectileProgress[], playing: boolean): void {
+    if (!this.tracers.size) return;
+    const progress = new Map(projectiles.map(({ projectileId, traveled }) => [projectileId, traveled]));
+    for (const [id, tracer] of this.tracers) {
+      if (tracer.confirmedDistance === null || tracer.fade !== null) continue;
+      if (playing) {
+        // Impact events arrive before snapshots that omit the projectile.
+        tracer.confirmedDistance = progress.get(id) ?? tracer.range;
+      } else {
+        tracer.range = tracer.confirmedDistance;
+      }
+    }
+  }
+
+  impact(event: ImpactEvent, now = performance.now()): void {
     const tracer = this.tracers.get(event.projectileId);
     if (tracer) {
       const distance = this.tracerAxis.set(event.point.x, event.point.y, event.point.z).sub(tracer.origin).dot(tracer.direction);
       tracer.distance = THREE.MathUtils.clamp(distance, 0, tracer.range);
+      if (tracer.confirmedDistance !== null) tracer.confirmedDistance = tracer.distance;
       tracer.fade = tracerFadeSeconds;
+      tracer.updatedAt = now;
     }
     if (this.rangeActive && this.range && event.targetId) {
       const signal = this.range.signals.get(event.targetId) ?? this.range.dummies.get(event.targetId);
@@ -1151,13 +1175,12 @@ export class ArenaView {
     for (const id of this.tracers.keys()) this.removeTracer(id);
     for (const spark of this.sparks) this.removeSpark(spark);
     this.sparks.length = 0;
-    this.recoil = 0;
+    this.rifleFireAt = -Infinity;
     this.knifeAttackAt = null;
     this.knifeDraw = 0;
     this.lastWeaponTime = null;
     this.lastReloadPose = null;
     this.rifleKick = null;
-    this.flashTime = 0;
     this.opponentRecoil = 0;
     this.fall = 0;
     if (this.range) {
@@ -1187,7 +1210,7 @@ export class ArenaView {
       this.camera.lookAt(-3.1, 3.2, -12);
     }
     if (this.rangeActive) this.updateRange(rangeActors, dt);
-    this.updateTracers(dt);
+    this.updateTracers(now);
 
     this.renderer.clear();
     this.renderer.render(this.world, this.camera);
@@ -1271,14 +1294,16 @@ export class ArenaView {
     const drawingKnife = local.weapon === 'knife';
     const elapsed = Math.max(0, now - (this.lastWeaponTime ?? now));
     this.lastWeaponTime = now;
-    const attacking = drawingKnife ? this.knifeAttackAt !== null : this.flashTime > 0;
+    const rifleAge = Math.max(0, now - this.rifleFireAt) / 1000;
+    const flashTime = Math.max(0, .075 - rifleAge);
+    const attacking = drawingKnife ? this.knifeAttackAt !== null : flashTime > 0;
     const step = elapsed / (attacking ? 100 : weaponSwitchMs);
     this.knifeDraw = THREE.MathUtils.clamp(this.knifeDraw + (drawingKnife ? step : -step), 0, 1);
     const lower = THREE.MathUtils.smoothstep(this.knifeDraw, 0, .42);
     if (!drawingKnife || lower === 1) this.lastReloadPose = reloadProgress;
     const x = Math.min(this.camera.aspect * .20, .325);
     const sway = Math.cos(this.elapsed * 5.8) * movement * .014;
-    const rifleRecoil = this.recoil * this.recoilScale;
+    const rifleRecoil = Math.exp(-18 * rifleAge) * this.recoilScale;
     const { group, hand, magazine, carriedMagazine, forearm, elbow, wrist, armDirection } = this.rifle;
     group.visible = lower < 1;
     this.knife.group.visible = this.knifeDraw > .20;
@@ -1304,9 +1329,9 @@ export class ArenaView {
     }
     if (this.knife.group.visible) this.updateKnife(sway, breathing, now);
     if (!drawingKnife && !this.knife.group.visible) this.knifeAttackAt = null;
-    this.flare.visible = this.flashTime > 0;
-    this.flare.scale.setScalar(.12 + .22 * this.flashTime / .075);
-    this.flare.material.opacity = this.flashTime > .03 ? 1 : .55;
+    this.flare.visible = flashTime > 0;
+    this.flare.scale.setScalar(.12 + .22 * flashTime / .075);
+    this.flare.material.opacity = flashTime > .03 ? 1 : .55;
   }
 
   private updateKnife(sway: number, breathing: number, now: number): void {
@@ -1335,9 +1360,7 @@ export class ArenaView {
   }
 
   private updateEffects(dt: number): void {
-    this.recoil = THREE.MathUtils.damp(this.recoil, 0, 18, dt);
     this.opponentRecoil = THREE.MathUtils.damp(this.opponentRecoil, 0, 16, dt);
-    this.flashTime = Math.max(0, this.flashTime - dt);
     for (let i = this.sparks.length - 1; i >= 0; i -= 1) {
       const spark = this.sparks[i];
       spark.life -= dt;
@@ -1351,11 +1374,13 @@ export class ArenaView {
     }
   }
 
-  private updateTracers(dt: number): void {
+  private updateTracers(now: number): void {
     const { tracerTail: tail, tracerAxis: axis, tracerSide: side, tracerNormal: normal } = this;
     for (const [id, tracer] of this.tracers) {
+      const dt = Math.max(0, now - tracer.updatedAt) / 1000;
+      tracer.updatedAt = Math.max(now, tracer.updatedAt);
       if (tracer.fade === null) {
-        tracer.distance = Math.min(tracer.range, tracer.distance + tracer.speed * dt);
+        tracer.distance = Math.min(tracer.confirmedDistance ?? tracer.range, tracer.distance + tracer.speed * dt);
         if (tracer.distance === tracer.range) tracer.fade = tracerFadeSeconds;
       } else {
         tracer.fade -= dt;
@@ -1367,13 +1392,12 @@ export class ArenaView {
 
       const { trail, head, origin, direction, muzzleOffset, start, distance, fade } = tracer;
       const tailDistance = Math.max(start, distance - tracer.length);
-      // The visual path leaves the weapon and converges with the shot's eye-origin ray.
-      head.visible = fade === null;
+      head.visible = fade === null && distance > 0;
       head.position.copy(origin).addScaledVector(direction, distance);
-      if (head.visible) head.position.addScaledVector(muzzleOffset, Math.max(0, 1 - (distance - start) / 6));
+      if (muzzleOffset && head.visible) head.position.addScaledVector(muzzleOffset, Math.max(0, 1 - (distance - start) / 6));
       head.scale.setScalar(THREE.MathUtils.clamp(head.position.distanceTo(this.camera.position) * .018, .10, .32));
-      tail.copy(origin).addScaledVector(direction, tailDistance)
-        .addScaledVector(muzzleOffset, Math.max(0, 1 - (tailDistance - start) / 6));
+      tail.copy(origin).addScaledVector(direction, tailDistance);
+      if (muzzleOffset) tail.addScaledVector(muzzleOffset, Math.max(0, 1 - (tailDistance - start) / 6));
 
       trail.position.lerpVectors(tail, head.position, .5);
       axis.subVectors(head.position, tail);

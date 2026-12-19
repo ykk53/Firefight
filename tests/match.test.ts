@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
+import { Room } from '../server/room';
 import type { ClientMessage, PlayerInput, ServerMessage } from '../shared/protocol';
 import { RIFLE_RELOAD_MS } from '../shared/simulation';
 
@@ -171,4 +172,24 @@ test('invite, authoritative firefight, result, rematch, and reconnect', { timeou
   returning.send({ type: 'leave' });
   const forfeit = await a.receive('snapshot', ({ phase, roundId: id }) => phase === 'result' && id === resumed.roundId);
   assert.equal(forfeit.winner, first.playerId);
+});
+
+test('the room awards a round for an off-center knife backstab on a full-health opponent', () => {
+  const room = new Room('KNIFET', { countdownMs: 150, roundMs: 75000, targetScore: 1 });
+  const socket = { readyState: WebSocket.CONNECTING } as WebSocket;
+  const attacker = room.add(socket)!;
+  const opponent = room.add(socket)!;
+  room.setReady(attacker, true, 1000);
+  room.setReady(opponent, true, 1000);
+  room.step(1150);
+  Object.assign(attacker.view, { x: -2, z: 12 });
+  Object.assign(opponent.view, { x: -2, z: 10, yaw: 0 });
+
+  room.receiveInput(attacker, {
+    seq: 1, roundId: 1, moveX: 0, moveZ: 0, yaw: Math.PI / 9, pitch: 0, fire: true, reload: false, weapon: 'knife',
+  }, 1151);
+  room.step(1183);
+
+  assert.equal(opponent.view.hp, 0);
+  assert.equal(attacker.view.score, 1);
 });

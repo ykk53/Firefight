@@ -3,9 +3,9 @@ import { createGameAudio } from './audio';
 import { GameInput } from './input';
 import { PracticeSession } from './practice';
 import { defaultSettings, GameUI, type UISettings } from './ui';
-import { TICK_SECONDS, type ClientMessage, type ImpactEvent, type PlayerInput, type PlayerMotion, type PlayerView, type ServerMessage, type Snapshot } from '../shared/protocol';
+import { TICK_SECONDS, type ClientMessage, type ImpactEvent, type PlayerInput, type PlayerMotion, type PlayerView, type ServerMessage, type ShotEvent, type Snapshot } from '../shared/protocol';
 import { sanitizeRangeTuning, type RangeTuning } from '../shared/range';
-import { KNIFE_INTERVAL_MS, RIFLE_RELOAD_MS, RIFLE_SHOT_INTERVAL_MS, stepMovement } from '../shared/simulation';
+import { RIFLE_RELOAD_MS, stepMovement } from '../shared/simulation';
 
 type Session = { code: string; playerId: string; token: string };
 type Entry = Extract<ClientMessage, { type: 'create' | 'join' | 'reconnect' }>;
@@ -58,7 +58,6 @@ let reconnectUntil = 0;
 let retryTimer = 0;
 let menuOpen = false;
 let wasLocked = false;
-let nextLocalCue = 0;
 let onlineReloadEnd: number | null = null;
 let practice: PracticeSession | null = null;
 let practicePanelOpen = false;
@@ -78,7 +77,7 @@ const ui = new GameUI({
   practiceTuning: (tuning) => applyPracticeTuning(tuning),
   resetPractice: () => resetPractice(),
 });
-const input = new GameInput(ui, () => setMenu(true));
+const input = new GameInput(ui, () => setMenu(true), sendTriggerChange);
 input.touch = touch;
 input.sensitivity = settings.sensitivity;
 ui.setSettings(settings);
@@ -381,8 +380,7 @@ function receive(message: ServerMessage) {
       return;
     case 'shot':
       if (message.roundId !== snapshot?.roundId) return;
-      view?.shot(message, message.playerId === session?.playerId);
-      if (message.playerId !== session?.playerId) audio.shot(message.weapon, false);
+      showShot(message, message.playerId === session?.playerId, performance.now());
       return;
     case 'impact':
       if (message.roundId !== snapshot?.roundId) return;
@@ -390,8 +388,14 @@ function receive(message: ServerMessage) {
   }
 }
 
+function showShot(event: ShotEvent, isLocal: boolean, now: number) {
+  audio.shot(event.weapon, isLocal);
+  if (isLocal) view?.cueLocalFire(event.weapon, now);
+  view?.shot(event, isLocal, now);
+}
+
 function showImpact(event: ImpactEvent, isLocal: boolean) {
-  view?.impact(event);
+  view?.impact(event, practice?.timeMs);
   if (event.targetId && isLocal) {
     ui.setHit();
     audio.hit();
@@ -411,7 +415,6 @@ function applySnapshot(state: Snapshot) {
     if (newRound || !predicted) {
       input.reset(local.yaw, local.pitch, local.weapon);
       view?.resetEffects();
-      nextLocalCue = 0;
     }
     pending = newRound || state.phase !== 'playing' ? [] : pending.filter((record) => record.seq > local!.ack);
     predicted = pending.reduce<PlayerMotion>((position, record) =>
@@ -419,6 +422,7 @@ function applySnapshot(state: Snapshot) {
   } else {
     predicted = null;
   }
+  if (state.projectiles) view?.syncProjectiles(state.projectiles, state.phase === 'playing');
   if (!local?.reloading || state.phase !== 'playing' || pending.some((command) => command.weapon === 'knife')) {
     onlineReloadEnd = null;
   } else if (newRound || onlineReloadEnd === null) {
@@ -435,6 +439,12 @@ function applySnapshot(state: Snapshot) {
   }
 }
 
+function sendTriggerChange() {
+  if (practice || snapshot?.phase !== 'playing' || reconnectUntil || !local) return;
+  // Send the aim at the instant of the press or release. Only fixed updates predict movement.
+  send({ type: 'input', input: input.sample(++seq, snapshot.roundId, 'trigger') });
+}
+
 function fixedUpdate() {
   if (practice) {
     previousMotion = null;
@@ -449,14 +459,6 @@ function fixedUpdate() {
   if (command.weapon === 'knife') onlineReloadEnd = null;
   previousMotion = predicted;
   predicted = stepMovement(predicted, command, command.weapon, TICK_SECONDS);
-
-  const now = performance.now();
-  if (command.fire && now >= nextLocalCue && local.hp > 0 &&
-      (command.weapon === 'knife' || (local.ammo > 0 && !local.reloading))) {
-    audio.shot(command.weapon, true);
-    view?.cueLocalFire(command.weapon, now);
-    nextLocalCue = now + (command.weapon === 'rifle' ? RIFLE_SHOT_INTERVAL_MS : KNIFE_INTERVAL_MS);
-  }
 }
 
 function stepPractice(current: PracticeSession) {
@@ -465,9 +467,7 @@ function stepPractice(current: PracticeSession) {
   const events = current.step(input.sample(++seq, 0));
   for (const event of events) {
     if (event.type === 'shot') {
-      audio.shot(event.weapon, true);
-      view?.cueLocalFire(event.weapon, current.timeMs);
-      view?.shot(event, true, current.timeMs);
+      showShot(event, true, current.timeMs);
     } else {
       showImpact(event, true);
     }

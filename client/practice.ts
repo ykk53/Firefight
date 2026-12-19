@@ -1,4 +1,4 @@
-import { advance, aimDirection, eyePosition, firstContact, RifleRecoil } from '../shared/combat';
+import { advance, aimDirection, eyePosition, firstContact, knifeContact, RifleRecoil } from '../shared/combat';
 import { TICK_RATE, TICK_SECONDS, type HitZone, type ImpactEvent, type PlayerInput, type PlayerView, type ShotEvent, type Vector } from '../shared/protocol';
 import { rangeBoards, rangeDummies, rangeSpawn, rangeWalls, sanitizeRangeTuning, type RangeStats, type RangeTuning } from '../shared/range';
 import { KNIFE_INTERVAL_MS, KNIFE_RANGE, RIFLE_RESERVE, stepMovement } from '../shared/simulation';
@@ -160,8 +160,9 @@ export class PracticeSession {
 
   private hit(projectile: Projectile, distance: number, now: number, events: PracticeEvent[]): boolean {
     const { point, shot, tuning } = projectile;
-    const end = advance(point, shot.direction, distance);
-    const hit = findPracticeContact(point, end, this.actors, shot.playerId);
+    const trace = (start: Vector, end: Vector) => findPracticeContact(start, end, this.actors, shot.playerId);
+    const knifeHit = shot.weapon === 'knife' ? knifeContact(shot, this.actors, trace) : null;
+    const hit = shot.weapon === 'knife' ? knifeHit : trace(point, advance(point, shot.direction, distance));
     if (!hit) return false;
 
     const rifle = shot.weapon === 'rifle';
@@ -176,7 +177,7 @@ export class PracticeSession {
       if (rifle) this.stats.hits += 1;
 
       if (actor && hit.zone) {
-        const damage = rifle ? tuning[damageKey[hit.zone]] : 50;
+        const damage = knifeHit?.damage ?? tuning[damageKey[hit.zone]];
         actor.hp = Math.max(0, actor.hp - damage);
         this.stats.lastDamage = damage;
         if (actor.hp === 0) {
@@ -188,7 +189,7 @@ export class PracticeSession {
 
     events.push({
       type: 'impact', roundId: shot.roundId, playerId: shot.playerId, projectileId: shot.projectileId,
-      targetId, point: advance(point, shot.direction, distance * hit.fraction), zone,
+      targetId, point: knifeHit?.point ?? advance(point, shot.direction, distance * hit.fraction), zone,
     });
     return true;
   }

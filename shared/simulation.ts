@@ -1,5 +1,5 @@
 import { obstacles, type Box } from './arena';
-import type { PlayerInput, PlayerMotion, Weapon } from './protocol';
+import type { PlayerInput, PlayerMotion, PlayerView, Weapon } from './protocol';
 
 export const PLAYER_RADIUS = 0.33;
 export const RIFLE_MAGAZINE = 24;
@@ -8,8 +8,40 @@ export const RIFLE_SHOT_INTERVAL_MS = 160;
 export const RIFLE_RELOAD_MS = 1400;
 export const BULLET_SPEED = 112;
 export const BULLET_RANGE = 58;
-export const KNIFE_RANGE = 1.75;
+export const KNIFE_RANGE = 1.95;
 export const KNIFE_INTERVAL_MS = 540;
+
+export type WeaponTimers = { attackAt: number; reloadAt: number };
+
+export function stepWeapons(
+  player: Pick<PlayerView, 'weapon' | 'ammo' | 'reserve' | 'reloading'>,
+  timers: WeaponTimers, input: PlayerInput | null, now: number,
+): Weapon | null {
+  if (input && player.weapon !== input.weapon) {
+    player.weapon = input.weapon;
+    timers.reloadAt = 0;
+    player.reloading = false;
+  }
+  // Account for rounding when the reload completes on a fixed tick.
+  const deadline = now + 1e-7;
+  if (player.reloading && deadline >= timers.reloadAt) {
+    const count = Math.min(RIFLE_MAGAZINE - player.ammo, player.reserve);
+    player.ammo += count;
+    player.reserve -= count;
+    player.reloading = false;
+    timers.reloadAt = 0;
+  }
+  const rifle = player.weapon === 'rifle';
+  if (input?.reload && rifle && !player.reloading && player.ammo < RIFLE_MAGAZINE && player.reserve > 0) {
+    timers.reloadAt = now + RIFLE_RELOAD_MS;
+    player.reloading = true;
+  }
+  if (!input?.fire || player.reloading || deadline < timers.attackAt || (rifle && player.ammo === 0)) return null;
+
+  timers.attackAt = now + (rifle ? RIFLE_SHOT_INTERVAL_MS : KNIFE_INTERVAL_MS);
+  if (rifle) player.ammo -= 1;
+  return player.weapon;
+}
 
 export const MOVE_SPEED = 3.85;
 const ACCELERATION = 20;
@@ -35,7 +67,7 @@ export function stepMovement(
 ): PlayerMotion {
   // Positive moveZ is forward. A yaw of zero faces -Z.
   const scale = Math.max(1, Math.hypot(input.moveX, input.moveZ));
-  const speed = MOVE_SPEED * (weapon === 'knife' ? 1.15 : 1) / scale;
+  const speed = MOVE_SPEED * (weapon === 'knife' ? 1.25 : 1) / scale;
   const sin = Math.sin(input.yaw);
   const cos = Math.cos(input.yaw);
   const desiredX = (input.moveX * cos - input.moveZ * sin) * speed;
@@ -48,7 +80,8 @@ export function stepMovement(
   const deltaX = (braking ? 0 : desiredX) - position.vx;
   const deltaZ = (braking ? 0 : desiredZ) - position.vz;
   const change = Math.hypot(deltaX, deltaZ);
-  const maximumChange = (braking ? COUNTER_BRAKE : desiredSpeed ? ACCELERATION : DECELERATION) * dt;
+  const brakingRate = COUNTER_BRAKE * Math.max(1, currentSpeed / MOVE_SPEED);
+  const maximumChange = (braking ? brakingRate : desiredSpeed ? ACCELERATION : DECELERATION) * dt;
   const weight = change > maximumChange ? maximumChange / change : 1;
 
   let vx = position.vx + deltaX * weight;

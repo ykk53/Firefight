@@ -6,6 +6,7 @@ type InputElements = {
   touchStick: HTMLElement;
   touchAim: HTMLElement;
   touchFire: HTMLElement;
+  touchCrouch: HTMLButtonElement;
 };
 
 const movementKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
@@ -27,6 +28,7 @@ export class GameInput {
   private joystickX = 0;
   private joystickZ = 0;
   private mouseFire = false;
+  private touchCrouching = false;
   private pressed = false;
   private reloadPressed = false;
   private lastWeaponWheel: { time: number; direction: number } | null = null;
@@ -36,7 +38,7 @@ export class GameInput {
     private readonly menu: () => void,
     private readonly fireChanged: () => void,
   ) {
-    const { canvas, touchMove, touchAim, touchFire } = elements;
+    const { canvas, touchMove, touchAim, touchFire, touchCrouch } = elements;
     window.addEventListener('keydown', this.keyDown);
     window.addEventListener('keyup', (event) => this.keys.delete(event.code));
     window.addEventListener('blur', () => this.clear());
@@ -80,7 +82,7 @@ export class GameInput {
     });
     canvas.addEventListener('contextmenu', (event) => event.preventDefault());
 
-    for (const surface of [canvas, touchMove, touchAim, touchFire]) {
+    for (const surface of [canvas, touchMove, touchAim, touchFire, touchCrouch]) {
       surface.addEventListener('touchstart', this.guardEdgeSwipe, { passive: false });
     }
 
@@ -113,6 +115,11 @@ export class GameInput {
       return;
     }
     if (!this.enabled || this.touch || event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
+    if (event.code === 'ControlLeft' || event.code === 'ControlRight') {
+      event.preventDefault();
+      this.keys.add(event.code);
+      return;
+    }
     if (movementKeys.has(event.code)) {
       event.preventDefault();
       this.keys.add(event.code);
@@ -121,6 +128,7 @@ export class GameInput {
         this.lockPointer();
       }
     }
+    if (event.ctrlKey && ['KeyR', 'Digit1', 'Digit2', 'Numpad1', 'Numpad2'].includes(event.code)) event.preventDefault();
     if (event.repeat) return;
     if (event.code === 'KeyR') this.reload();
     if (event.code === 'Digit1' || event.code === 'Numpad1') this.weapon = 'rifle';
@@ -220,6 +228,8 @@ export class GameInput {
     this.keys.clear();
     this.movementPresses.clear();
     this.mouseFire = false;
+    this.touchCrouching = false;
+    this.elements.touchCrouch.setAttribute('aria-pressed', 'false');
     this.pressed = false;
     this.reloadPressed = false;
     this.lastWeaponWheel = null;
@@ -239,6 +249,12 @@ export class GameInput {
 
   reload() {
     if (this.enabled) this.reloadPressed = true;
+  }
+
+  toggleCrouch() {
+    if (!this.enabled || !this.touch) return;
+    this.touchCrouching = !this.touchCrouching;
+    this.elements.touchCrouch.setAttribute('aria-pressed', String(this.touchCrouching));
   }
 
   switchWeapon(weapon: Weapon = this.weapon === 'rifle' ? 'knife' : 'rifle') {
@@ -264,6 +280,7 @@ export class GameInput {
     if (source === 'tick') this.movementPresses.clear();
     const command = {
       seq, roundId, moveX, moveZ, yaw: this.yaw, pitch: this.pitch, weapon: this.weapon,
+      crouching: enabled && (this.touch ? this.touchCrouching : this.keys.has('ControlLeft') || this.keys.has('ControlRight')),
       fire: enabled && (this.mouseFire || this.firePointer !== null || this.pressed),
       reload: enabled && this.reloadPressed,
     };

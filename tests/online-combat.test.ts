@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { WebSocket } from 'ws';
 import { Room } from '../server/room';
 import { aimDirection } from '../shared/combat';
-import { TICK_SECONDS, type PlayerInput, type ServerMessage } from '../shared/protocol';
+import { CROUCH_DROP, EYE_HEIGHT, TICK_SECONDS, type PlayerInput, type ServerMessage } from '../shared/protocol';
 import { RIFLE_MAGAZINE } from '../shared/simulation';
 
 function command(seq: number, values: Partial<PlayerInput> = {}): PlayerInput {
@@ -69,6 +69,51 @@ test('a release beats buffered held inputs and reload survives the next movement
   room.receiveInput(shooter, command(12, { fire: false }), 1385);
   room.step(1416);
   assert.equal(shooter.view.reloading, false);
+});
+
+test('the server broadcasts crouching and uses the lower hitbox and shot origin', () => {
+  const { room, shooter, target, messages } = startRoom();
+  Object.assign(shooter.view, { x: 6, z: 11 });
+  Object.assign(target.view, { x: 6, z: 9.5 });
+  let now = 1150;
+  let targetSeq = 0;
+  for (let tick = 0; tick < 18; tick++) {
+    room.receiveInput(target, command(++targetSeq, { fire: false, crouching: true }), now + 1);
+    now += TICK_SECONDS * 1000;
+    room.step(now);
+  }
+  room.receiveInput(shooter, command(1), now + 1);
+  now += TICK_SECONDS * 1000;
+  room.step(now);
+  room.publish(now);
+
+  const snapshot = messages.filter((message) => message.type === 'snapshot').at(-1);
+  assert.equal(snapshot?.players.find((player) => player.id === target.view.id)?.crouchAmount, 1);
+  assert.equal(target.view.hp, 100);
+
+  room.receiveInput(shooter, command(2, { fire: false }), now + 1);
+  now += 200;
+  room.receiveInput(shooter, command(3, { crouching: true }), now - 1);
+  room.step(now);
+  const transitionShot = messages.filter((message) => message.type === 'shot').at(-1);
+  assert.ok(transitionShot && transitionShot.origin.y > EYE_HEIGHT - CROUCH_DROP && transitionShot.origin.y < EYE_HEIGHT);
+  assert.equal(target.view.hp, 100);
+
+  let shooterSeq = 3;
+  for (let tick = 0; tick < 18; tick++) {
+    room.receiveInput(target, command(++targetSeq, { fire: false, crouching: true }), now + 1);
+    room.receiveInput(shooter, command(++shooterSeq, { fire: false, crouching: true }), now + 1);
+    now += TICK_SECONDS * 1000;
+    room.step(now);
+  }
+  room.receiveInput(shooter, command(++shooterSeq, { crouching: true }), now + 1);
+  room.step(now + TICK_SECONDS * 1000);
+
+  const shot = messages.filter((message) => message.type === 'shot').at(-1);
+  assert.ok(shot);
+  assert.equal(shot.origin.y, EYE_HEIGHT - CROUCH_DROP);
+  assert.ok(messages.some((message) => message.type === 'impact' &&
+    message.projectileId === shot.projectileId && message.targetId === target.view.id && message.zone === 'head'));
 });
 
 test('a burst of trigger changes cannot bypass cooldown or keep firing after input expires', () => {

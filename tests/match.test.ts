@@ -107,6 +107,7 @@ test('invite, authoritative firefight, result, rematch, and reconnect', { timeou
   b.send({ type: 'ready', ready: true });
   const playing = await a.receive('snapshot', ({ phase }) => phase === 'playing');
   const roundId = playing.roundId;
+  assert.ok(playing.tick && playing.tick > 0);
   assert.deepEqual(playing.players.map(({ hp, score }) => [hp, score]), [[100, 0], [100, 0]]);
 
   a.input(roundId, { fire: true });
@@ -123,6 +124,7 @@ test('invite, authoritative firefight, result, rematch, and reconnect', { timeou
   const reloading = await a.receive('snapshot', ({ players }) =>
     players.some((player) => player.id === first.playerId && player.reloading));
   const loading = reloading.players.find(({ id }) => id === first.playerId)!;
+  assert.ok(reloading.tick && reloading.tick > playing.tick);
   assert.ok(loading.reloadRemainingMs && loading.reloadRemainingMs <= RIFLE_RELOAD_MS);
   a.input(roundId, { weapon: 'knife' });
   const switched = await a.receive('snapshot', ({ players }) =>

@@ -1,11 +1,12 @@
 import type { ArenaView } from './arena-view';
 import { createGameAudio } from './audio';
 import { GameInput } from './input';
+import { LocalMovement, OpponentMovement } from './online-movement';
 import { PracticeSession } from './practice';
 import { defaultSettings, GameUI, type UISettings } from './ui';
-import { TICK_SECONDS, type ClientMessage, type ImpactEvent, type PlayerInput, type PlayerMotion, type PlayerView, type ServerMessage, type ShotEvent, type Snapshot } from '../shared/protocol';
+import { TICK_SECONDS, type ClientMessage, type ImpactEvent, type PlayerMotion, type PlayerView, type ServerMessage, type ShotEvent, type Snapshot } from '../shared/protocol';
 import { sanitizeRangeTuning, type RangeTuning } from '../shared/range';
-import { RIFLE_RELOAD_MS, stepMovement } from '../shared/simulation';
+import { crouchAmount, RIFLE_RELOAD_MS } from '../shared/simulation';
 
 type Session = { code: string; playerId: string; token: string };
 type Entry = Extract<ClientMessage, { type: 'create' | 'join' | 'reconnect' }>;
@@ -47,10 +48,9 @@ let socket: WebSocket | null = null;
 let snapshot: Snapshot | null = null;
 let local: PlayerView | null = null;
 let opponent: PlayerView | null = null;
-let remoteDisplay: PlayerView | null = null;
-let predicted: PlayerMotion | null = null;
-let previousMotion: PlayerMotion | null = null;
-let pending: PlayerInput[] = [];
+let localMovement: LocalMovement | null = null;
+let opponentMovement: OpponentMovement | null = null;
+let practicePrevious: PlayerMotion | null = null;
 let seq = 0;
 let entry: Entry | null = null;
 let opening = false;
@@ -69,6 +69,7 @@ const ui = new GameUI({
   ready: () => send({ type: 'ready', ready: !local?.ready }),
   leave: () => practice ? leavePractice() : closeRoom(true),
   reload: () => input.reload(),
+  crouch: () => input.toggleCrouch(),
   weapon: (weapon) => input.switchWeapon(weapon),
   menu: (open) => setMenu(open),
   settings: applySettings,
@@ -205,7 +206,7 @@ async function enterPractice() {
     view?.setRange(true);
     view?.setRecoilScale(practiceTuning.recoil);
     practice = new PracticeSession(practiceTuning);
-    previousMotion = null;
+    practicePrevious = null;
     const player = practice.player;
     input.reset(player.yaw, player.pitch, player.weapon);
     ui.setPracticeTuning(practiceTuning);
@@ -218,7 +219,7 @@ async function enterPractice() {
 
 function leavePractice() {
   practice = null;
-  previousMotion = null;
+  practicePrevious = null;
   releasePointer();
   view?.setRange(false);
   setPracticePanel(false);
@@ -250,7 +251,7 @@ function applyPracticeTuning(value: RangeTuning) {
 function resetPractice() {
   if (!practice) return;
   practice.reset();
-  previousMotion = null;
+  practicePrevious = null;
   const player = practice.player;
   input.reset(player.yaw, player.pitch, player.weapon);
   view?.resetEffects();
@@ -341,11 +342,9 @@ function closeRoom(notify: boolean) {
   snapshot = null;
   local = null;
   opponent = null;
-  remoteDisplay = null;
-  predicted = null;
-  previousMotion = null;
+  localMovement = null;
+  opponentMovement = null;
   onlineReloadEnd = null;
-  pending = [];
   seq = 0;
   reconnectUntil = 0;
   opening = false;
@@ -366,7 +365,8 @@ function receive(message: ServerMessage) {
       reconnectUntil = 0;
       opening = false;
       entry = null;
-      pending = [];
+      localMovement = null;
+      opponentMovement = null;
       ui.setNotice('');
       paintUI();
       return;
@@ -408,22 +408,26 @@ function applySnapshot(state: Snapshot) {
   local = state.players.find((player) => player.id === session?.playerId) ?? null;
   opponent = state.players.find((player) => player.id !== session?.playerId) ?? null;
   const newRound = state.roundId !== previous?.roundId;
-  if (newRound || state.phase !== 'playing' || previous?.phase !== 'playing') previousMotion = null;
-  if (newRound || opponent?.id !== remoteDisplay?.id) remoteDisplay = opponent;
+  const resetMovement = newRound || state.phase !== 'playing' || previous?.phase !== 'playing';
   if (local) {
     seq = Math.max(seq, local.ack);
-    if (newRound || !predicted) {
+    if (newRound || !localMovement) {
       input.reset(local.yaw, local.pitch, local.weapon);
       view?.resetEffects();
     }
-    pending = newRound || state.phase !== 'playing' ? [] : pending.filter((record) => record.seq > local!.ack);
-    predicted = pending.reduce<PlayerMotion>((position, record) =>
-      stepMovement(position, record, record.weapon, TICK_SECONDS), local);
+    if (resetMovement || !localMovement) localMovement = new LocalMovement(local);
+    else localMovement.reconcile(local);
   } else {
-    predicted = null;
+    localMovement = null;
+  }
+  if (resetMovement || !opponent) opponentMovement = null;
+  if (state.phase === 'playing' && opponent) {
+    opponentMovement ??= new OpponentMovement();
+    const time = state.tick === undefined ? -state.remainingMs : state.tick * TICK_SECONDS * 1000;
+    opponentMovement.record(opponent, time, performance.now());
   }
   if (state.projectiles) view?.syncProjectiles(state.projectiles, state.phase === 'playing');
-  if (!local?.reloading || state.phase !== 'playing' || pending.some((command) => command.weapon === 'knife')) {
+  if (!local?.reloading || state.phase !== 'playing' || localMovement?.switchingToKnife) {
     onlineReloadEnd = null;
   } else if (newRound || onlineReloadEnd === null) {
     onlineReloadEnd = performance.now() + (local.reloadRemainingMs ?? RIFLE_RELOAD_MS);
@@ -447,22 +451,19 @@ function sendTriggerChange() {
 
 function fixedUpdate() {
   if (practice) {
-    previousMotion = null;
+    practicePrevious = null;
     if (!practicePanelOpen && !menuOpen) stepPractice(practice);
     return;
   }
-  if (snapshot?.phase !== 'playing' || reconnectUntil || !local || !predicted) return;
+  if (snapshot?.phase !== 'playing' || reconnectUntil || !localMovement) return;
   const command = input.sample(++seq, snapshot.roundId);
   if (!send({ type: 'input', input: command })) return;
-  pending.push(command);
-  if (pending.length > 90) pending.shift();
   if (command.weapon === 'knife') onlineReloadEnd = null;
-  previousMotion = predicted;
-  predicted = stepMovement(predicted, command, command.weapon, TICK_SECONDS);
+  localMovement.step(command);
 }
 
 function stepPractice(current: PracticeSession) {
-  previousMotion = { ...current.player };
+  practicePrevious = { ...current.player };
   const { ammo, weapon, reloading } = current.player;
   const events = current.step(input.sample(++seq, 0));
   for (const event of events) {
@@ -475,20 +476,6 @@ function stepPractice(current: PracticeSession) {
   if (events.length || ammo !== current.player.ammo || weapon !== current.player.weapon || reloading !== current.player.reloading) {
     paintUI();
   }
-}
-
-function interpolateOpponent(dt: number) {
-  if (!opponent || !remoteDisplay) return opponent;
-  const fraction = 1 - Math.exp(-dt * 16);
-  const yawDelta = Math.atan2(Math.sin(opponent.yaw - remoteDisplay.yaw), Math.cos(opponent.yaw - remoteDisplay.yaw));
-  remoteDisplay = {
-    ...opponent,
-    x: remoteDisplay.x + (opponent.x - remoteDisplay.x) * fraction,
-    z: remoteDisplay.z + (opponent.z - remoteDisplay.z) * fraction,
-    yaw: remoteDisplay.yaw + yawDelta * fraction,
-    pitch: remoteDisplay.pitch + (opponent.pitch - remoteDisplay.pitch) * fraction,
-  };
-  return remoteDisplay;
 }
 
 let previousFrame = performance.now();
@@ -511,14 +498,16 @@ function frame(now: number) {
     nextRender = Math.max(now - interval, nextRender) + interval;
     lastRender = now;
     const player = practice?.player ?? local;
-    const motion = practice?.player ?? predicted;
+    const motion = practice?.player ?? localMovement?.current;
     let renderedLocal = player;
     if (player && motion) {
       // Draw between completed simulation steps while applying view input immediately.
-      const previous = previousMotion ?? motion;
-      const fraction = accumulator / TICK_SECONDS;
+      const previous = (practice ? practicePrevious : localMovement?.previous) ?? motion;
+      const fraction = reconnectUntil ? 1 : accumulator / TICK_SECONDS;
+      const previousCrouch = crouchAmount(previous);
       renderedLocal = {
-        ...player, ...motion,
+        ...player, crouching: motion.crouching,
+        crouchAmount: previousCrouch + (crouchAmount(motion) - previousCrouch) * fraction,
         x: previous.x + (motion.x - previous.x) * fraction,
         z: previous.z + (motion.z - previous.z) * fraction,
         vx: previous.vx + (motion.vx - previous.vx) * fraction,
@@ -530,7 +519,8 @@ function frame(now: number) {
     const aimTime = practice ? practice.timeMs + (practicePanelOpen || menuOpen ? 0 : accumulator * 1000) : now;
     const reloadProgress = practice ? practice.reloadProgress(aimTime)
       : onlineReloadEnd === null || reconnectUntil ? null : 1 - (onlineReloadEnd - now) / RIFLE_RELOAD_MS;
-    const aim = view.render(renderedLocal, practice ? null : interpolateOpponent(elapsed), elapsed, aimTime, practice?.actors, reloadProgress);
+    const remote = practice ? null : opponentMovement?.sample(now) ?? opponent;
+    const aim = view.render(renderedLocal, remote, elapsed, aimTime, practice?.actors, reloadProgress);
     ui.setCrosshair(aim);
   }
   requestAnimationFrame(frame);

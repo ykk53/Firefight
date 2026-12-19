@@ -637,6 +637,11 @@ button, .touch-controls { -webkit-tap-highlight-color: transparent; }
   bottom: max(0px, calc(10px - env(safe-area-inset-bottom)));
   font-size: .72rem;
 }
+#touch-crouch[aria-pressed="true"] {
+  color: var(--accent-light);
+  border-color: var(--accent-light);
+  background: rgb(255 121 76 / 34%);
+}
 [data-touch-control="reload"] { right: max(0px, calc(18px - env(safe-area-inset-right))); }
 [data-touch-control="weapon"] { right: max(55px, calc(73px - env(safe-area-inset-right))); }
 :is(.touch-controls, .touch-layout-preview) :is([data-touch-control], [data-touch-preview])[data-positioned] {

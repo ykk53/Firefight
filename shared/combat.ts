@@ -1,20 +1,44 @@
 import { obstacles, type Box } from './arena';
-import { EYE_HEIGHT, type AimOffset, type HitZone, type PlayerMotion, type PlayerView, type ShotEvent, type Vector } from './protocol';
-import { MOVE_SPEED } from './simulation';
+import { CROUCH_DROP, EYE_HEIGHT, type AimOffset, type HitZone, type PlayerMotion, type PlayerView, type ShotEvent, type Vector } from './protocol';
+import { crouchAmount, MOVE_SPEED } from './simulation';
 
 type Hit = { fraction: number; targetId: string | null; zone: HitZone | null };
 type HitBox = Box & { zone: HitZone };
 type KnifeHit = Hit & { point: Vector; damage: number };
 
-const hitBoxes: HitBox[] = [
+const upperHitBoxes: HitBox[] = [
   { x: 0, y: 1.65, z: 0, width: 0.31, height: 0.32, depth: 0.3, zone: 'head' },
   { x: 0, y: 1.30, z: 0, width: 0.46, height: 0.37, depth: 0.31, zone: 'chest' },
   { x: 0, y: 0.99, z: 0, width: 0.38, height: 0.25, depth: 0.29, zone: 'abdomen' },
   { x: -0.30, y: 1.19, z: 0, width: 0.15, height: 0.49, depth: 0.22, zone: 'limbs' },
   { x: 0.30, y: 1.19, z: 0, width: 0.15, height: 0.49, depth: 0.22, zone: 'limbs' },
+];
+const standingHitBoxes: HitBox[] = [
+  ...upperHitBoxes,
   { x: -0.12, y: 0.46, z: 0, width: 0.21, height: 0.86, depth: 0.24, zone: 'limbs' },
   { x: 0.12, y: 0.46, z: 0, width: 0.21, height: 0.86, depth: 0.24, zone: 'limbs' },
 ];
+const crouchingHitBoxes: HitBox[] = [
+  ...upperHitBoxes.map((box) => ({ ...box, y: box.y - CROUCH_DROP })),
+  { x: -0.12, y: 0.185, z: -0.16, width: 0.21, height: 0.31, depth: 0.56, zone: 'limbs' },
+  { x: 0.12, y: 0.185, z: -0.16, width: 0.21, height: 0.31, depth: 0.56, zone: 'limbs' },
+];
+
+function playerHitBoxes(amount: number): readonly HitBox[] {
+  if (amount === 0) return standingHitBoxes;
+  if (amount === 1) return crouchingHitBoxes;
+  return standingHitBoxes.map((from, index) => {
+    const to = crouchingHitBoxes[index];
+    return {
+      ...from,
+      y: from.y + (to.y - from.y) * amount,
+      z: from.z + (to.z - from.z) * amount,
+      height: from.height + (to.height - from.height) * amount,
+      depth: from.depth + (to.depth - from.depth) * amount,
+    };
+  });
+}
+
 const axes = [
   ['x', 'width'],
   ['y', 'height'],
@@ -29,8 +53,8 @@ const centered = { x: 0, y: 0 };
 const recoilRecoveryMs = 260;
 const horizontalKick = [.006, .011, .014, -.011, -.017, -.009, .012, .017];
 
-export function eyePosition(player: PlayerView): Vector {
-  return { x: player.x, y: EYE_HEIGHT, z: player.z };
+export function eyePosition(player: PlayerMotion, amount = crouchAmount(player)): Vector {
+  return { x: player.x, y: EYE_HEIGHT - CROUCH_DROP * amount, z: player.z };
 }
 
 export function aimDirection(player: PlayerMotion, offset: AimOffset = centered): Vector {
@@ -50,7 +74,10 @@ export function aimDirection(player: PlayerMotion, offset: AimOffset = centered)
 
 export function rifleSpread(player: PlayerMotion): number {
   const speed = Math.min(1, Math.hypot(player.vx, player.vz) / MOVE_SPEED);
-  return .072 * speed ** 2;
+  const standingMultiplier = 1.10;
+  const crouchedMultiplier = 1.30;
+  const multiplier = standingMultiplier + (crouchedMultiplier - standingMultiplier) * crouchAmount(player);
+  return .072 * speed ** 2 * multiplier;
 }
 
 export function recoverRecoil(recoil: AimOffset, elapsedMs: number): AimOffset {
@@ -152,7 +179,7 @@ export function firstContact(
     };
     const a = local(start);
     const b = local(end);
-    for (const box of hitBoxes) {
+    for (const box of playerHitBoxes(crouchAmount(player))) {
       const fraction = entryFraction(a, b, box);
       if (fraction !== null && (!hit || fraction < hit.fraction - 1e-7)) {
         hit = { fraction, targetId: player.id, zone: box.zone };
@@ -181,7 +208,8 @@ export function knifeContact(
       const z = player.z - origin.z;
       // Keep the contact near the aimed height within the torso and head hitboxes.
       const aimHeight = origin.y + aimSlope * Math.hypot(x, z);
-      const y = Math.max(1.3, Math.min(1.65, aimHeight)) - origin.y;
+      const drop = CROUCH_DROP * crouchAmount(player);
+      const y = Math.max(1.3 - drop, Math.min(1.65 - drop, aimHeight)) - origin.y;
       const distance = Math.hypot(x, y, z);
       if (distance === 0 || x * direction.x + y * direction.y + z * direction.z < distance * knifeAimCosine) continue;
 

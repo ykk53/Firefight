@@ -47,12 +47,36 @@ export const MOVE_SPEED = 3.85;
 const ACCELERATION = 20;
 const DECELERATION = 24;
 const COUNTER_BRAKE = 135;
+const CROUCH_RESPONSE = 26;
+
+export function crouchAmount(player: PlayerMotion): number {
+  return player.crouchAmount ?? Number(player.crouching === true);
+}
+
+export function stepCrouch(player: PlayerMotion, crouching: boolean, dt: number) {
+  const target = Number(crouching);
+  const offset = crouchAmount(player) - target;
+  const velocity = player.crouchVelocity ?? 0;
+  if (Math.abs(offset) < .0001 && Math.abs(velocity) < .003) {
+    return { crouching, crouchAmount: target, crouchVelocity: 0 };
+  }
+
+  // A critically damped spring carries its velocity through a change of direction.
+  const rate = CROUCH_RESPONSE;
+  const travel = (velocity + rate * offset) * dt;
+  const decay = Math.exp(-rate * dt);
+  return {
+    crouching,
+    crouchAmount: clamp(target + (offset + travel) * decay, 0, 1),
+    crouchVelocity: (velocity - rate * travel) * decay,
+  };
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function blocksMovement(x: number, z: number, colliders: readonly Box[]): boolean {
+export function blocksMovement(x: number, z: number, colliders: readonly Box[] = obstacles): boolean {
   for (const box of colliders) {
     if (box.y + box.height / 2 <= 0 || box.y - box.height / 2 >= 1.76) continue;
     const closestX = clamp(x, box.x - box.width / 2, box.x + box.width / 2);
@@ -67,7 +91,9 @@ export function stepMovement(
 ): PlayerMotion {
   // Positive moveZ is forward. A yaw of zero faces -Z.
   const scale = Math.max(1, Math.hypot(input.moveX, input.moveZ));
-  const speed = MOVE_SPEED * (weapon === 'knife' ? 1.25 : 1) / scale;
+  const crouching = input.crouching === true;
+  const baseSpeed = MOVE_SPEED * (crouching ? .48 : 1);
+  const speed = baseSpeed * (weapon === 'knife' ? 1.25 : 1) / scale;
   const sin = Math.sin(input.yaw);
   const cos = Math.cos(input.yaw);
   const desiredX = (input.moveX * cos - input.moveZ * sin) * speed;
@@ -75,7 +101,7 @@ export function stepMovement(
   // A deliberate reversal brakes to rest first. Allow a little aim rotation during the tap.
   const currentSpeed = Math.hypot(position.vx, position.vz);
   const desiredSpeed = Math.hypot(desiredX, desiredZ);
-  const braking = desiredSpeed >= MOVE_SPEED * .5 &&
+  const braking = desiredSpeed >= baseSpeed * .5 &&
     position.vx * desiredX + position.vz * desiredZ < -.9 * currentSpeed * desiredSpeed;
   const deltaX = (braking ? 0 : desiredX) - position.vx;
   const deltaZ = (braking ? 0 : desiredZ) - position.vz;
@@ -98,5 +124,5 @@ export function stepMovement(
     vz = 0;
   }
 
-  return { x, z, vx, vz, yaw: input.yaw, pitch: input.pitch };
+  return { x, z, vx, vz, yaw: input.yaw, pitch: input.pitch, ...stepCrouch(position, crouching, dt) };
 }

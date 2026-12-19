@@ -2,9 +2,10 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { obstacles, type ArenaObstacle } from '../shared/arena';
-import { recoverRecoil, rifleSpread } from '../shared/combat';
-import { EYE_HEIGHT, type AimOffset, type ImpactEvent, type PlayerView, type ProjectileProgress, type ShotEvent, type Weapon } from '../shared/protocol';
+import { eyePosition, recoverRecoil, rifleSpread } from '../shared/combat';
+import { CROUCH_DROP, type AimOffset, type ImpactEvent, type PlayerView, type ProjectileProgress, type ShotEvent, type Weapon } from '../shared/protocol';
 import { rangeBoards, rangeDummies, rangeWalls } from '../shared/range';
+import { crouchAmount } from '../shared/simulation';
 
 type Material = THREE.MeshStandardMaterial;
 type Parent = THREE.Group | THREE.Scene;
@@ -914,10 +915,22 @@ function positionForearm(forearm: THREE.Object3D, elbow: THREE.Vector3, wrist: T
   forearm.quaternion.setFromUnitVectors(up, direction.normalize());
 }
 
+const legSegmentLength = .39;
+const standingLegHeight = 2 * legSegmentLength * Math.cos(.14);
+
+function renderCrouch(previous: number | null, player: PlayerView, dt: number): number {
+  const target = crouchAmount(player);
+  if (previous === null) return target;
+  // Several simulation ticks can finish during one dropped frame.
+  const maxStep = 11 * Math.min(dt, 1 / 30);
+  return THREE.MathUtils.clamp(target, previous - maxStep, previous + maxStep);
+}
+
 function buildAvatar(materials: Equipment) {
   const group = new THREE.Group();
+  const upperBody = new THREE.Group();
   const torso = new THREE.Group();
-  const legs = [new THREE.Group(), new THREE.Group()];
+  const legs = [];
   const arms = [new THREE.Group(), new THREE.Group()];
   const dark = materials.edge;
   const undersuit = mat(0x50524c);
@@ -937,20 +950,27 @@ function buildAvatar(materials: Equipment) {
   box(torso, visor, .231, .072, .092, 0, 1.654, -.132);
   box(torso, materials.accent, .223, .019, .102, 0, 1.696, -.126);
   box(torso, undersuit, .204, .059, .133, 0, 1.563, -.081);
-  group.add(batch(torso));
+  upperBody.add(batch(torso));
   for (let i = 0; i < 2; i += 1) {
     const side = i === 0 ? -1 : 1;
-    const leg = legs[i];
+    const thigh = new THREE.Group();
+    const shin = new THREE.Group();
+    const boot = new THREE.Group();
     const arm = arms[i];
-    const legPieces = new THREE.Group();
+    const thighPieces = new THREE.Group();
+    const shinPieces = new THREE.Group();
     const armPieces = new THREE.Group();
-    box(legPieces, undersuit, .191, .426, .214, 0, -.245, .005);
-    box(legPieces, armor, .165, .225, .199, 0, -.512, .028);
-    box(legPieces, protection, .154, .126, .056, 0, -.408, -.086);
-    box(legPieces, dark, .168, .134, .303, 0, -.732, -.030);
-    box(legPieces, armor, .153, .24, .185, 0, -.590, .007);
-    leg.add(batch(legPieces));
-    leg.position.set(side * .121, .80, 0);
+    box(thighPieces, undersuit, .191, .376, .214, 0, -.22, .005);
+    box(shinPieces, armor, .165, .225, .199, 0, -.122, .028);
+    box(shinPieces, protection, .154, .126, .056, 0, -.018, -.086);
+    box(shinPieces, armor, .153, .24, .185, 0, -.200, .007);
+    box(boot, dark, .168, .134, .303, 0, .048, -.030);
+    boot.position.y = -legSegmentLength;
+    shin.position.y = -legSegmentLength;
+    shin.add(batch(shinPieces), boot);
+    thigh.add(batch(thighPieces), shin);
+    thigh.position.set(side * .121, .80, 0);
+    legs.push({ thigh, shin, boot });
 
     box(armPieces, armor, .144, .229, .172, 0, -.105, 0);
     box(armPieces, protection, .171, .104, .191, 0, -.038, 0);
@@ -959,7 +979,8 @@ function buildAvatar(materials: Equipment) {
     box(armPieces, dark, .106, .103, .101, -side * .074, -.234, -.225);
     arm.add(batch(armPieces));
     arm.position.set(side * .286, 1.389, -.028);
-    group.add(leg, arm);
+    group.add(thigh);
+    upperBody.add(arm);
   }
   const heldRifle = rifle(materials).group;
   const heldKnife = knife(materials);
@@ -967,11 +988,12 @@ function buildAvatar(materials: Equipment) {
   heldRifle.position.set(.151, 1.197, -.294);
   heldKnife.scale.setScalar(.65);
   heldKnife.position.set(.195, 1.12, -.274);
-  group.add(heldRifle, heldKnife);
+  upperBody.add(heldRifle, heldKnife);
+  group.add(upperBody);
   group.traverse((object) => {
     if (object instanceof THREE.Mesh) object.castShadow = true;
   });
-  return { group, legs, arms, heldRifle, heldKnife };
+  return { group, upperBody, legs, arms, heldRifle, heldKnife };
 }
 
 export class ArenaView {
@@ -1018,6 +1040,8 @@ export class ArenaView {
   private rifleKick: { offset: AimOffset; firedAt: number } | null = null;
   private opponentRecoil = 0;
   private fall = 0;
+  private localCrouch: number | null = null;
+  private opponentCrouch: number | null = null;
 
   constructor(private readonly canvas: HTMLCanvasElement, private readonly touchDevice: boolean) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: touchDevice, powerPreference: 'high-performance', alpha: false });
@@ -1183,6 +1207,7 @@ export class ArenaView {
     this.rifleKick = null;
     this.opponentRecoil = 0;
     this.fall = 0;
+    this.localCrouch = this.opponentCrouch = null;
     if (this.range) {
       for (const signal of this.range.signals.values()) signal.flash = 0;
       for (const dummy of this.range.dummies.values()) dummy.flash = 0;
@@ -1202,10 +1227,13 @@ export class ArenaView {
     if (local) {
       const movement = Math.min(Math.hypot(local.vx, local.vz) / 5, 1);
       const breathing = Math.sin(this.elapsed * 6.3) * movement;
-      this.camera.position.set(local.x, EYE_HEIGHT, local.z);
+      this.localCrouch = renderCrouch(this.localCrouch, local, dt);
+      const eye = eyePosition(local, this.localCrouch);
+      this.camera.position.set(eye.x, eye.y, eye.z);
       this.camera.rotation.set(local.pitch, local.yaw, 0, 'YXZ');
       this.updateWeapons(local, movement, breathing, reloadProgress, now);
     } else {
+      this.localCrouch = null;
       this.camera.position.set(15.8, 5.35, 19.2);
       this.camera.lookAt(-3.1, 3.2, -12);
     }
@@ -1269,17 +1297,29 @@ export class ArenaView {
   }
 
   private updateActor(player: PlayerView | null, dt: number): void {
-    const { group, legs, arms, heldRifle, heldKnife } = this.avatar;
+    const { group, upperBody, legs, arms, heldRifle, heldKnife } = this.avatar;
     group.visible = this.avatarShadow.visible = Boolean(player?.connected);
-    if (!player) return;
+    if (!player?.connected) {
+      this.opponentCrouch = null;
+      return;
+    }
     this.fall = THREE.MathUtils.damp(this.fall, player.hp > 0 ? 0 : 1, 12, dt);
+    this.opponentCrouch = renderCrouch(this.opponentCrouch, player, dt);
+    const drop = CROUCH_DROP * this.opponentCrouch;
+    const legHeight = standingLegHeight - drop;
+    const kneeBend = Math.acos(legHeight / (2 * legSegmentLength));
+    upperBody.position.y = -drop;
     const speed = Math.min(Math.hypot(player.vx, player.vz) / 4.0, 1);
     group.position.set(player.x, .0 + (1 - this.fall) * Math.abs(Math.sin(this.elapsed * 10)) * speed * .014, player.z);
     group.rotation.set(0, player.yaw, this.fall * 1.56, 'YXZ');
     this.avatarShadow.position.set(player.x, .025, player.z);
     const stride = Math.sin(this.elapsed * 10) * speed * .48 * (1 - this.fall);
-    legs[0].rotation.x = stride;
-    legs[1].rotation.x = -stride;
+    for (const [index, { thigh, shin, boot }] of legs.entries()) {
+      thigh.position.y = .02 + legHeight;
+      thigh.rotation.x = kneeBend + (index === 0 ? stride : -stride);
+      shin.rotation.x = -2 * kneeBend;
+      boot.rotation.x = kneeBend;
+    }
     arms[0].rotation.x = player.pitch * -.28 - stride * .16;
     arms[1].rotation.x = player.pitch * -.35 + stride * .18 + this.opponentRecoil * .22;
     heldRifle.visible = player.weapon === 'rifle';

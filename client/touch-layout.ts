@@ -1,4 +1,4 @@
-const controls = ['move', 'fire', 'reload', 'weapon'] as const;
+const controls = ['move', 'fire', 'crouch', 'reload', 'weapon'] as const;
 type Control = (typeof controls)[number];
 type Orientation = 'portrait' | 'landscape';
 type Placement = { x: number; y: number; scale: number };
@@ -13,6 +13,7 @@ const maxScale = 1.65;
 const anchors: Record<Control, { side: 'left' | 'right'; sideGap: number; bottomGap: number }> = {
   move: { side: 'left', sideGap: 18, bottomGap: 18 },
   fire: { side: 'right', sideGap: 26, bottomGap: 63 },
+  crouch: { side: 'right', sideGap: 118, bottomGap: 72 },
   reload: { side: 'right', sideGap: 18, bottomGap: 10 },
   weapon: { side: 'right', sideGap: 73, bottomGap: 10 },
 };

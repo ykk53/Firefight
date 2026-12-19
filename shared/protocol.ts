@@ -1,13 +1,19 @@
 export const TICK_RATE = 30;
 export const TICK_SECONDS = 1 / TICK_RATE;
 export const EYE_HEIGHT = 1.58;
+export const CROUCH_DROP = .50;
 
 export type Weapon = 'rifle' | 'knife';
 export type Phase = 'waiting' | 'countdown' | 'playing' | 'roundEnd' | 'result' | 'paused';
 export type HitZone = 'head' | 'chest' | 'abdomen' | 'limbs';
 export type Vector = { x: number; y: number; z: number };
 export type AimOffset = { x: number; y: number };
-export type PlayerMotion = { x: number; z: number; vx: number; vz: number; yaw: number; pitch: number };
+export type PlayerMotion = {
+  x: number; z: number; vx: number; vz: number; yaw: number; pitch: number;
+  crouching: boolean;
+  crouchAmount?: number;
+  crouchVelocity?: number;
+};
 
 export type PlayerInput = {
   seq: number;
@@ -16,6 +22,7 @@ export type PlayerInput = {
   moveZ: number;
   yaw: number;
   pitch: number;
+  crouching?: boolean;
   fire: boolean;
   reload: boolean;
   weapon: Weapon;
@@ -42,6 +49,7 @@ export type Snapshot = {
   type: 'snapshot';
   phase: Phase;
   roundId: number;
+  tick?: number;
   round: number;
   remainingMs: number;
   targetScore: number;

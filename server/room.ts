@@ -18,6 +18,7 @@ import {
   KNIFE_RANGE,
   RIFLE_MAGAZINE,
   RIFLE_RESERVE,
+  stepCrouch,
   stepMovement,
   stepWeapons,
   type WeaponTimers,
@@ -60,6 +61,7 @@ function clearInput(player: Participant): void {
   player.view.ack = player.latestSequence;
   player.view.vx = 0;
   player.view.vz = 0;
+  player.view.crouching = false;
 }
 
 export function send(socket: WebSocket, event: ServerMessage): void {
@@ -77,6 +79,7 @@ export class Room {
   private phase: Phase = 'waiting';
   private round = 0;
   private roundId = 0;
+  private tick = 0;
   private phaseUntil = 0;
   private winner: string | null = null;
   private roundWinner: string | null = null;
@@ -103,6 +106,9 @@ export class Room {
       vx: 0,
       vz: 0,
       pitch: 0,
+      crouching: false,
+      crouchAmount: 0,
+      crouchVelocity: 0,
       ack: 0,
       reloading: false,
     };
@@ -169,6 +175,7 @@ export class Room {
       seq: input.seq, roundId: this.roundId, yaw: input.yaw % (2 * Math.PI),
       pitch: clamp(input.pitch, -1.48, 1.48),
       moveX: clamp(input.moveX, -1, 1), moveZ: clamp(input.moveZ, -1, 1),
+      crouching: input.crouching === true,
       fire: input.fire === true, reload: input.reload === true, weapon: input.weapon,
     };
     // Keep discrete actions with their original aim even when a release or a burst
@@ -197,6 +204,7 @@ export class Room {
     }
     if (this.phase !== 'playing') return;
 
+    this.tick += 1;
     const players = [...this.participants.values()];
     const views = players.map((player) => player.view);
     const damage = new Map<string, number>();
@@ -217,7 +225,7 @@ export class Room {
       ? Math.min(...[...this.participants.values()].filter((player) => !player.socket).map((player) => player.disconnectUntil))
       : this.phaseUntil;
     const snapshot: Snapshot = {
-      type: 'snapshot', phase: this.phase, round: this.round, roundId: this.roundId,
+      type: 'snapshot', phase: this.phase, round: this.round, roundId: this.roundId, tick: this.tick,
       remainingMs: timeout > 0 && Number.isFinite(timeout) ? Math.max(0, Math.ceil(timeout - now)) : 0,
       targetScore: this.options.targetScore, winner: this.winner, roundWinner: this.roundWinner,
       players: [...this.participants.values()].map(({ view, weaponTimers }) => ({
@@ -269,6 +277,7 @@ export class Room {
     clearInput(player);
     Object.assign(player.view, spawns[player.view.slot], {
       pitch: 0, hp: 100, ammo: RIFLE_MAGAZINE, reserve: RIFLE_RESERVE,
+      crouchAmount: 0, crouchVelocity: 0,
       weapon: 'rifle', ready: false, reloading: false,
     });
     player.weaponTimers = { attackAt: 0, reloadAt: 0 };
@@ -278,6 +287,7 @@ export class Room {
   private beginRound(now: number): void {
     this.round += 1;
     this.roundId += 1;
+    this.tick = 0;
     this.roundWinner = null;
     this.projectiles = [];
     this.phase = 'countdown';
@@ -300,10 +310,10 @@ export class Room {
   }
 
   private move(player: Participant, now: number): void {
+    if (player.input && now - player.inputAt > INPUT_MAX_AGE_MS) clearInput(player);
     const { view, input: current } = player;
-    if (!current) return;
-    if (now - player.inputAt > INPUT_MAX_AGE_MS) {
-      clearInput(player);
+    if (!current) {
+      if (view.crouchAmount) Object.assign(view, stepCrouch(view, false, TICK_SECONDS));
       return;
     }
     // A packet burst describes one current movement state, never extra simulation time.
@@ -335,7 +345,7 @@ export class Room {
       : { weapon, direction: aimDirection(pose) };
     const shot: ShotEvent = {
       type: 'shot', roundId: this.roundId, projectileId: ++this.projectileId,
-      ...aim, playerId: view.id, origin: eyePosition(view),
+      ...aim, playerId: view.id, origin: eyePosition(pose),
       speed: aim.weapon === 'rifle' ? BULLET_SPEED : 0,
       range: aim.weapon === 'rifle' ? BULLET_RANGE : KNIFE_RANGE,
     };

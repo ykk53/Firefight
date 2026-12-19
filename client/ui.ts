@@ -35,6 +35,7 @@ export interface UIActions {
   ready(): void;
   leave(): void;
   reload(): void;
+  crouch(): void;
   weapon(weapon?: Weapon): void;
   menu(open: boolean): void;
   settings(settings: UISettings): void;
@@ -165,6 +166,7 @@ const template = `
     <div id="touch-aim" class="touch-aim" aria-hidden="true"></div>
     <div id="touch-move" class="touch-move" data-touch-control="move" aria-hidden="true"><span class="stick-ring"><span id="touch-stick"></span></span></div>
     <button type="button" id="touch-fire" class="touch-fire" data-touch-control="fire">攻击</button>
+    <button type="button" id="touch-crouch" class="touch-secondary" data-touch-control="crouch" aria-pressed="false">蹲下</button>
     <button type="button" id="touch-reload" class="touch-secondary" data-touch-control="reload">换弹</button>
     <button type="button" id="touch-weapon" class="touch-secondary" data-touch-control="weapon">切换</button>
   </div>
@@ -202,13 +204,14 @@ const template = `
           <span class="touch-layout-reticle" aria-hidden="true"></span>
           <button type="button" class="touch-move" data-touch-preview="move" aria-label="移动摇杆" aria-pressed="false"><span class="stick-ring"><span class="touch-layout-stick">摇杆</span></span></button>
           <button type="button" class="touch-fire" data-touch-preview="fire" aria-label="攻击" aria-pressed="false">攻击</button>
+          <button type="button" class="touch-secondary" data-touch-preview="crouch" aria-pressed="false">蹲下</button>
           <button type="button" class="touch-secondary" data-touch-preview="reload" aria-label="换弹" aria-pressed="false">换弹</button>
           <button type="button" class="touch-secondary" data-touch-preview="weapon" aria-label="切换武器" aria-pressed="false">切换</button>
         </div>
       </div>
       <footer class="touch-layout-footer">
         <div class="touch-layout-sizing">
-          <select id="touch-layout-selection" aria-label="选择键位"><option value="move">移动轮盘</option><option value="fire">攻击</option><option value="reload">换弹</option><option value="weapon">切换武器</option></select>
+          <select id="touch-layout-selection" aria-label="选择键位"><option value="move">移动轮盘</option><option value="fire">攻击</option><option value="crouch">蹲下</option><option value="reload">换弹</option><option value="weapon">切换武器</option></select>
           <label for="touch-layout-size">大小</label>
           <input id="touch-layout-size" type="range" min="75" max="165" step="5" value="100" />
           <output id="touch-layout-size-value" for="touch-layout-size">100%</output>
@@ -260,6 +263,7 @@ export class GameUI {
   readonly touchStick: HTMLElement;
   readonly touchAim: HTMLElement;
   readonly touchFire: HTMLButtonElement;
+  readonly touchCrouch: HTMLButtonElement;
   private readonly elements: Record<string, HTMLElement>;
   private readonly touchLayout: TouchLayoutEditor;
   private options = { ...defaultSettings };
@@ -278,6 +282,7 @@ export class GameUI {
     this.touchStick = node('touch-stick');
     this.touchAim = node('touch-aim');
     this.touchFire = node('touch-fire');
+    this.touchCrouch = node('touch-crouch');
     this.touchLayout = new TouchLayoutEditor(node('touch-layout-editor'), node('touch-controls'), app);
 
     const onClick = (id: string, callback: () => void) => this.elements[id].addEventListener('click', callback);
@@ -315,6 +320,7 @@ export class GameUI {
     onClick('close-settings', () => this.toggleMenu(false));
     onClick('settings-touch-layout', () => this.touchLayout.open());
     onClick('copy-code', () => void this.copyCode());
+    onTouchPress('touch-crouch', () => actions.crouch());
     onTouchPress('touch-reload', () => actions.reload());
     onTouchPress('touch-weapon', () => actions.weapon());
     onClick('rifle-slot', () => actions.weapon('rifle'));

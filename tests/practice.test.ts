@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PracticeSession } from '../client/practice';
-import { EYE_HEIGHT, type PlayerInput } from '../shared/protocol';
+import { CROUCH_DROP, EYE_HEIGHT, type PlayerInput } from '../shared/protocol';
 import { defaultRangeTuning, rangeBoards, rangeDummies, rangeSpawn } from '../shared/range';
 
 const idle: PlayerInput = {
@@ -19,6 +19,45 @@ function advance(practice: PracticeSession, ticks: number, input = idle) {
   for (let tick = 0; tick < ticks; tick++) events.push(...practice.step(input));
   return events;
 }
+
+test('crouching slows movement, lowers the shot origin and clears on release or reset', () => {
+  const practice = new PracticeSession(defaultRangeTuning);
+  const move = { ...idle, moveX: 1 };
+  advance(practice, 10, move);
+  const standingSpeed = practice.player.vx;
+  practice.reset();
+
+  const start = practice.step({ ...idle, crouching: true, fire: true }).find((event) => event.type === 'shot');
+  assert.ok(start && start.origin.y < EYE_HEIGHT && start.origin.y > EYE_HEIGHT - CROUCH_DROP);
+  advance(practice, 18, { ...move, crouching: true });
+  assert.equal(practice.player.crouching, true);
+  assert.ok(practice.player.vx > 0 && practice.player.vx < standingSpeed);
+  const shot = practice.step({ ...idle, crouching: true, fire: true }).find((event) => event.type === 'shot');
+  assert.equal(shot?.origin.y, EYE_HEIGHT - CROUCH_DROP);
+
+  practice.step(idle);
+  assert.equal(practice.player.crouching, false);
+  assert.ok(practice.player.crouchAmount! > 0 && practice.player.crouchAmount! < 1);
+  advance(practice, 18);
+  assert.equal(practice.player.crouchAmount, 0);
+  practice.step({ ...idle, crouching: true });
+  practice.reset();
+  assert.equal(practice.player.crouching, false);
+  assert.equal(practice.player.crouchAmount, 0);
+});
+
+test('reversing a crouch keeps its motion continuous and returns to standing', () => {
+  const practice = new PracticeSession(defaultRangeTuning);
+  practice.step({ ...idle, crouching: true });
+  const beforeRelease = practice.player.crouchAmount!;
+  practice.step(idle);
+  const afterRelease = practice.player.crouchAmount!;
+  assert.ok(beforeRelease > 0 && afterRelease > beforeRelease && afterRelease < .5);
+  advance(practice, 3);
+  assert.ok(practice.player.crouchAmount! < afterRelease);
+  advance(practice, 18);
+  assert.equal(practice.player.crouchAmount, 0);
+});
 
 test('practice registers flight, circular board hits, adjustable dummy damage, and respawn', () => {
   const tuning = { ...defaultRangeTuning, bulletSpeed: 30, damageHead: 66 };
@@ -167,21 +206,30 @@ test('rifle bursts climb and change direction while spaced shots recover', () =>
   for (const shot of noRecoil) assert.deepEqual(shot.direction, first.direction);
 });
 
-test('running adds random spread to the first shot', (t) => {
-  const samples = [0, .25, .25, .25];
+test('standing and crouched movement increase the random spread of the first shot', (t) => {
+  const samples = [0, .25, .25, .25, 0, .25, .25, .25];
   const random = t.mock.method(Math, 'random', () => samples.shift()!);
   const practice = new PracticeSession(defaultRangeTuning);
-  const run = { ...idle, moveX: 1 };
-  for (const axis of ['x', 'y'] as const) {
-    advance(practice, 8, run);
-    const shot = practice.step({ ...run, fire: true }).find((event) => event.type === 'shot');
-    assert.ok(shot);
-    assert.ok(Math.abs(shot.direction[axis] / -shot.direction.z - .036) < 1e-10);
-    assert.ok(Math.abs(shot.direction[axis === 'x' ? 'y' : 'x']) < 1e-10);
-    assert.ok(Math.abs(Math.hypot(...Object.values(shot.direction)) - 1) < 1e-10);
-    practice.reset();
+  for (const { crouching, expected } of [
+    { crouching: false, expected: .036 * 1.10 },
+    { crouching: true, expected: .036 * .48 ** 2 * 1.30 },
+  ]) {
+    const move = { ...idle, moveX: 1, crouching };
+    for (const axis of ['x', 'y'] as const) {
+      advance(practice, 18, move);
+      const shot = practice.step({ ...move, fire: true }).find((event) => event.type === 'shot');
+      assert.ok(shot);
+      assert.ok(Math.abs(shot.direction[axis] / -shot.direction.z - expected) < 1e-10);
+      assert.ok(Math.abs(shot.direction[axis === 'x' ? 'y' : 'x']) < 1e-10);
+      assert.ok(Math.abs(Math.hypot(...Object.values(shot.direction)) - 1) < 1e-10);
+      practice.reset();
+    }
   }
-  assert.equal(random.mock.callCount(), 4);
+  advance(practice, 18, { ...idle, crouching: true });
+  const stationary = practice.step({ ...idle, crouching: true, fire: true }).find((event) => event.type === 'shot');
+  assert.ok(stationary);
+  assert.equal(Math.hypot(stationary.direction.x, stationary.direction.y), 0);
+  assert.equal(random.mock.callCount(), 8);
 });
 
 test('an opposite tap stops a strafe before firing and holding reverses after the stop', () => {

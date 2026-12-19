@@ -16,7 +16,7 @@ const damageKey = {
 
 function createActor(id: string, spawn: { x: number; z: number; yaw: number }, slot: 0 | 1): PlayerView {
   return {
-    ...spawn, id, slot, vx: 0, vz: 0, pitch: 0, hp: 100, score: 0,
+    ...spawn, id, slot, vx: 0, vz: 0, pitch: 0, crouching: false, crouchAmount: 0, crouchVelocity: 0, hp: 100, score: 0,
     ammo: 0, reserve: RIFLE_RESERVE, weapon: 'rifle', ready: true, connected: true, ack: 0, reloading: false,
   };
 }
@@ -77,7 +77,8 @@ export class PracticeSession {
     this.rifleRecoil.reset();
     this.cancelReload();
     Object.assign(this.player, rangeSpawn, {
-      vx: 0, vz: 0, pitch: 0, weapon: 'rifle', ammo: this.tuning.magazine, ack: 0,
+      vx: 0, vz: 0, pitch: 0, crouching: false, crouchAmount: 0, crouchVelocity: 0,
+      weapon: 'rifle', ammo: this.tuning.magazine, ack: 0,
     });
     for (const actor of this.actors) actor.hp = 100;
     Object.assign(this.stats, { shots: 0, hits: 0, downs: 0, lastTarget: null, lastZone: null, lastDamage: null });

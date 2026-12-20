@@ -66,7 +66,8 @@ let practiceTuning = sanitizeRangeTuning(readStored<Partial<RangeTuning>>(window
 const ui = new GameUI({
   create: () => enter({ type: 'create' }),
   join: (code) => enter({ type: 'join', code: code.trim().toUpperCase() }),
-  ready: () => send({ type: 'ready', ready: !local?.ready }),
+  setTargetScore: (targetScore) => send({ type: 'setTargetScore', targetScore }),
+  ready: () => send({ type: 'ready', ready: !local?.ready, targetScore: snapshot?.targetScore }),
   leave: () => practice ? leavePractice() : closeRoom(true),
   reload: () => input.reload(),
   crouch: () => input.toggleCrouch(),
@@ -189,6 +190,7 @@ function paintUI() {
 
   ui.render({
     phase, code: session?.code, players: snapshot?.players.length ?? 0, mobile: touch, busy: opening,
+    isHost: local !== null && local.id === snapshot?.hostId, targetScore: snapshot?.targetScore,
     isReady: local?.ready, otherReady: opponent?.ready, countdown: remaining, time: remaining,
     round: snapshot?.round, score: local?.score, opponentScore: opponent?.score,
     health: player?.hp, ammo: player?.ammo, reserve: player?.reserve, weapon: player?.weapon,
@@ -404,6 +406,9 @@ function showImpact(event: ImpactEvent, isLocal: boolean) {
 
 function applySnapshot(state: Snapshot) {
   const previous = snapshot;
+  if (previous && previous.targetScore !== state.targetScore && local?.ready) {
+    ui.setNotice(`已改为 ${state.targetScore} 分制，请重新准备`);
+  }
   snapshot = state;
   local = state.players.find((player) => player.id === session?.playerId) ?? null;
   opponent = state.players.find((player) => player.id !== session?.playerId) ?? null;

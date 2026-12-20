@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { spawns } from '../shared/arena';
 import {
+  TARGET_SCORES,
   TICK_SECONDS,
   type ImpactEvent,
   type Phase,
@@ -77,6 +78,7 @@ export function send(socket: WebSocket, event: ServerMessage): void {
 export class Room {
   readonly participants = new Map<string, Participant>();
   private phase: Phase = 'waiting';
+  private targetScore: number;
   private round = 0;
   private roundId = 0;
   private tick = 0;
@@ -86,7 +88,14 @@ export class Room {
   private projectiles: Projectile[] = [];
   private projectileId = 0;
 
-  constructor(readonly code: string, private readonly options: RoomOptions) {}
+  constructor(readonly code: string, private readonly options: RoomOptions) {
+    this.targetScore = options.targetScore;
+  }
+
+  private get host(): Participant | undefined {
+    // Map order preserves the host across reconnects and promotes the remaining player on removal.
+    return this.participants.values().next().value;
+  }
 
   add(socket: WebSocket): Participant | null {
     if (this.participants.size >= 2 || (this.phase !== 'waiting' && this.phase !== 'result')) return null;
@@ -136,8 +145,18 @@ export class Room {
     return null;
   }
 
-  setReady(player: Participant, ready: boolean, now: number): void {
+  setTargetScore(player: Participant, value: unknown, now: number): void {
+    if (player !== this.host || !player.socket || (this.phase !== 'waiting' && this.phase !== 'result')) return;
+    const score = TARGET_SCORES.find((option) => option === value);
+    if (score === undefined || score === this.targetScore) return;
+    this.targetScore = score;
+    for (const participant of this.participants.values()) participant.view.ready = false;
+    this.publish(now);
+  }
+
+  setReady(player: Participant, ready: boolean, now: number, targetScore: unknown = this.targetScore): void {
     if (this.phase !== 'waiting' && this.phase !== 'result') return;
+    if (ready && targetScore !== this.targetScore) return;
     player.view.ready = ready;
     if (this.allConnected() && [...this.participants.values()].every((entry) => entry.view.ready)) {
       this.prepareLobby();
@@ -227,7 +246,8 @@ export class Room {
     const snapshot: Snapshot = {
       type: 'snapshot', phase: this.phase, round: this.round, roundId: this.roundId, tick: this.tick,
       remainingMs: timeout > 0 && Number.isFinite(timeout) ? Math.max(0, Math.ceil(timeout - now)) : 0,
-      targetScore: this.options.targetScore, winner: this.winner, roundWinner: this.roundWinner,
+      hostId: this.host?.view.id ?? null, targetScore: this.targetScore,
+      winner: this.winner, roundWinner: this.roundWinner,
       players: [...this.participants.values()].map(({ view, weaponTimers }) => ({
         ...view,
         reloadRemainingMs: view.reloading ? Math.max(0, weaponTimers.reloadAt - now) : undefined,
@@ -299,7 +319,7 @@ export class Room {
     this.projectiles = [];
     for (const player of this.participants.values()) clearInput(player);
     this.roundWinner = winner?.id ?? null;
-    if (winner && ++winner.score >= this.options.targetScore) {
+    if (winner && ++winner.score >= this.targetScore) {
       this.winner = winner.id;
       this.phase = 'result';
       this.phaseUntil = 0;

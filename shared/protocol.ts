@@ -2,7 +2,9 @@ export const TICK_RATE = 30;
 export const TICK_SECONDS = 1 / TICK_RATE;
 export const EYE_HEIGHT = 1.58;
 export const CROUCH_DROP = .50;
+export const TARGET_SCORES = [5, 7, 9, 11] as const;
 
+export type TargetScore = typeof TARGET_SCORES[number];
 export type Weapon = 'rifle' | 'knife';
 export type Phase = 'waiting' | 'countdown' | 'playing' | 'roundEnd' | 'result' | 'paused';
 export type HitZone = 'head' | 'chest' | 'abdomen' | 'limbs';
@@ -52,6 +54,7 @@ export type Snapshot = {
   tick?: number;
   round: number;
   remainingMs: number;
+  hostId: string | null;
   targetScore: number;
   winner: string | null;
   roundWinner: string | null;
@@ -85,7 +88,8 @@ export type ClientMessage =
   | { type: 'create' }
   | { type: 'join'; code: string }
   | { type: 'reconnect'; code: string; token: string }
-  | { type: 'ready'; ready: boolean }
+  | { type: 'setTargetScore'; targetScore: TargetScore }
+  | { type: 'ready'; ready: boolean; targetScore?: number }
   | { type: 'leave' }
   | { type: 'input'; input: PlayerInput };
 

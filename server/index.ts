@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
-import { TICK_RATE } from '../shared/protocol';
+import { TARGET_SCORES, TICK_RATE } from '../shared/protocol';
 import { Room, send, type Participant } from './room';
 
 const STATIC_ROOT = fileURLToPath(new URL('../dist/', import.meta.url));
@@ -42,7 +42,7 @@ const maxRooms = readSetting('FIREFIGHT_MAX_ROOMS', 64, 1, 500);
 const roomOptions = {
   countdownMs: readSetting('FIREFIGHT_COUNTDOWN_MS', 3000, 100, 10000),
   roundMs: readSetting('FIREFIGHT_ROUND_MS', 75000, 1000, 180000),
-  targetScore: readSetting('FIREFIGHT_WIN_SCORE', 5, 1, 20),
+  targetScore: readSetting('FIREFIGHT_WIN_SCORE', TARGET_SCORES[0], 1, 20),
 };
 const rooms = new Map<string, Room>();
 const peers = new Map<WebSocket, Peer>();
@@ -81,10 +81,12 @@ function acceptMessage(socket: WebSocket, peer: Peer, message: Record<string, un
     leave(peer, now, true);
     return;
   }
-  if (message.type === 'ready' || message.type === 'input') {
+  if (message.type === 'ready' || message.type === 'setTargetScore' || message.type === 'input') {
     if (!peer.room || !peer.player) return;
-    if (message.type === 'ready' && typeof message.ready === 'boolean') {
-      peer.room.setReady(peer.player, message.ready, now);
+    if (message.type === 'setTargetScore') {
+      peer.room.setTargetScore(peer.player, message.targetScore, now);
+    } else if (message.type === 'ready' && typeof message.ready === 'boolean') {
+      peer.room.setReady(peer.player, message.ready, now, message.targetScore);
     } else if (message.type === 'input') {
       peer.room.receiveInput(peer.player, message.input, now);
     }

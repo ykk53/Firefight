@@ -158,10 +158,15 @@ test('invite, authoritative firefight, result, rematch, and reconnect', { timeou
   assert.equal(finished.winner, first.playerId);
   assert.deepEqual(finished.players.map(({ hp, score }) => [hp, score]), [[100, 1], [0, 0]]);
 
+  a.send({ type: 'setTargetScore', targetScore: 9 });
+  const next = await b.receive('snapshot', (state) => state.phase === 'result' && state.targetScore === 9);
+  assert.equal(next.hostId, first.playerId);
+  assert.equal(next.winner, finished.winner);
   a.send({ type: 'ready', ready: true });
   b.send({ type: 'ready', ready: true });
   const rematch = await a.receive('snapshot', ({ phase, roundId: id }) => phase === 'playing' && id > roundId);
   assert.equal(rematch.round, 1);
+  assert.equal(rematch.targetScore, 9);
   assert.deepEqual(rematch.players.map(({ hp, score }) => [hp, score]), [[100, 0], [100, 0]]);
 
   b.socket.terminate();
@@ -171,9 +176,94 @@ test('invite, authoritative firefight, result, rematch, and reconnect', { timeou
   assert.equal((await returning.receive('joined')).playerId, second.playerId);
   const resumed = await a.receive('snapshot', ({ phase, roundId: id }) => phase === 'playing' && id > rematch.roundId);
   assert.equal(resumed.round, 1);
+  assert.equal(resumed.targetScore, 9);
   returning.send({ type: 'leave' });
   const forfeit = await a.receive('snapshot', ({ phase, roundId: id }) => phase === 'result' && id === resumed.roundId);
   assert.equal(forfeit.winner, first.playerId);
+});
+
+function observeRoom() {
+  let latest: Message<'snapshot'>;
+  const socket = {
+    readyState: WebSocket.OPEN, bufferedAmount: 0,
+    send(data: string) {
+      const message = JSON.parse(data) as ServerMessage;
+      if (message.type === 'snapshot') latest = message;
+    },
+  } as unknown as WebSocket;
+  return { socket, snapshot: () => latest };
+}
+
+test('only the current host can change the room score and both players must accept the new rules', () => {
+  const options = { countdownMs: 150, roundMs: 75000, targetScore: 5 };
+  const room = new Room('SCORES', options);
+  const { socket, snapshot } = observeRoom();
+  const host = room.add(observeRoom().socket)!;
+  const guest = room.add(socket)!;
+  room.setReady(guest, true, 1000);
+  assert.equal(snapshot().hostId, host.view.id);
+  room.setTargetScore(guest, 9, 1001);
+  for (const invalid of [0, 6, 13, '7', null]) room.setTargetScore(host, invalid, 1002);
+  room.setTargetScore(host, 5, 1002);
+  room.publish(1003);
+  assert.equal(snapshot().targetScore, 5);
+  assert.equal(guest.view.ready, true);
+
+  room.setTargetScore(host, 7, 1004);
+  assert.equal(snapshot().targetScore, 7);
+  assert.equal(guest.view.ready, false);
+  room.setReady(guest, true, 1005, 5);
+  assert.equal(guest.view.ready, false);
+  const otherRoom = new Room('SECOND', options);
+  const other = observeRoom();
+  otherRoom.add(other.socket);
+  otherRoom.publish(1006);
+  assert.equal(other.snapshot().targetScore, 5);
+
+  room.detach(host, 1007, false);
+  assert.equal(snapshot().hostId, host.view.id);
+  assert.equal(room.restore(observeRoom().socket, host.token, 1008), host);
+  room.detach(host, 1009, true);
+  const newcomer = room.add(observeRoom().socket)!;
+  assert.equal(newcomer.view.slot, 0);
+  room.setTargetScore(guest, 11, 1010);
+  assert.equal(snapshot().hostId, guest.view.id);
+  assert.equal(snapshot().targetScore, 11);
+});
+
+test('a match locks its target at countdown and ends on exactly 5, 7, 9 or 11 points', () => {
+  for (const target of [5, 7, 9, 11]) {
+    const { socket, snapshot } = observeRoom();
+    const room = new Room('TARGET', { countdownMs: 150, roundMs: 75000, targetScore: 5 });
+    const host = room.add(socket)!;
+    room.setTargetScore(host, target, 0);
+    const guest = room.add({ readyState: WebSocket.CONNECTING } as WebSocket)!;
+    let now = 1000;
+    room.setReady(host, true, now, target);
+    room.setReady(guest, true, now, target);
+    const alternative = target === 5 ? 7 : 5;
+    for (let score = 1; score <= target; score++) {
+      room.setTargetScore(host, alternative, now);
+      room.step(now += 150);
+      room.setTargetScore(host, alternative, now);
+      guest.view.hp = 0;
+      room.step(now += 33);
+      room.publish(now);
+      const state = snapshot();
+      assert.equal(state.targetScore, target);
+      assert.equal(state.players[0].score, score);
+      assert.equal(state.phase, score === target ? 'result' : 'roundEnd');
+      assert.equal(state.winner, score === target ? host.view.id : null);
+      if (score < target) {
+        room.setTargetScore(host, alternative, now);
+        room.step(now += 2000);
+      }
+    }
+    room.setReady(host, true, now);
+    room.setReady(guest, true, now);
+    assert.equal(snapshot().targetScore, target);
+    assert.equal(snapshot().players[0].score, 0);
+  }
 });
 
 test('the room awards a round for an off-center knife backstab on a full-health opponent', () => {

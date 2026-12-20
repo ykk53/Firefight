@@ -1,5 +1,5 @@
 import './style.css';
-import type { Weapon } from '../shared/protocol';
+import { TARGET_SCORES, type TargetScore, type Weapon } from '../shared/protocol';
 import { defaultRangeTuning, rangeTuningFields, sanitizeRangeTuning, type RangeStats, type RangeTuning } from '../shared/range';
 import { TouchLayoutEditor } from './touch-layout';
 
@@ -32,6 +32,7 @@ export const defaultSettings: UISettings = {
 export interface UIActions {
   create(): void;
   join(code: string): void;
+  setTargetScore(score: TargetScore): void;
   ready(): void;
   leave(): void;
   reload(): void;
@@ -49,6 +50,8 @@ export interface UIModel {
   phase: 'home' | 'waiting' | 'countdown' | 'playing' | 'roundEnd' | 'result' | 'paused' | 'practice';
   code?: string;
   players?: number;
+  isHost?: boolean;
+  targetScore?: number;
   isReady?: boolean;
   otherReady?: boolean;
   countdown?: number;
@@ -69,6 +72,17 @@ export interface UIModel {
 }
 
 const zoneLabels = { head: '头部', chest: '胸部', abdomen: '腹部', limbs: '四肢' };
+
+function scoreSelector(id: string, label: string) {
+  return `
+    <div class="score-selector">
+      <span>${label}</span>
+      <div id="${id}-options" class="score-options" role="group" aria-label="${label}">
+        ${TARGET_SCORES.map(score => `<button id="${id}-${score}" type="button" class="quiet-button">${score} 分制</button>`).join('')}
+      </div>
+      <strong id="${id}-value" aria-live="polite"></strong>
+    </div>`;
+}
 
 function practiceFields(group: 'damage' | 'handling') {
   return rangeTuningFields.filter(({ key }) => key.startsWith('damage') === (group === 'damage')).map(({ key, label, min, max, step }) =>
@@ -104,9 +118,10 @@ const template = `
         <div><span class="small-label">邀请码</span><strong id="room-code"></strong></div>
         <button id="copy-code" class="quiet-button" type="button">复制</button>
       </div>
+      ${scoreSelector('room-score', '赛制')}
       <ul class="player-list">
-        <li>你 <span id="your-ready"></span></li>
-        <li>对手 <span id="other-ready"></span></li>
+        <li><div id="your-label"></div><span id="your-ready"></span></li>
+        <li><div id="other-label"></div><span id="other-ready"></span></li>
       </ul>
       <div class="room-actions">
         <button id="ready-room" class="primary-button" type="button">准备</button>
@@ -158,6 +173,7 @@ const template = `
       <h2 id="result-title" class="panel-title"></h2>
       <div id="final-score" class="final-score"></div>
       <p id="result-status"></p>
+      ${scoreSelector('rematch-score', '重赛赛制')}
       <button id="rematch" class="primary-button" type="button">重赛</button>
       <button id="leave-result" class="quiet-button leave-button" type="button">离开房间</button>
     </div>
@@ -309,6 +325,10 @@ export class GameUI {
     });
     onClick('create-room', () => actions.create());
     onClick('enter-practice', () => actions.practice?.());
+    for (const score of TARGET_SCORES) {
+      onClick(`room-score-${score}`, () => actions.setTargetScore(score));
+      onClick(`rematch-score-${score}`, () => actions.setTargetScore(score));
+    }
     onClick('ready-room', () => actions.ready());
     onClick('rematch', () => actions.ready());
     for (const id of ['home-settings', 'game-settings']) onClick(id, () => this.toggleMenu(true));
@@ -380,9 +400,21 @@ export class GameUI {
     node<HTMLButtonElement>('join-button').disabled = Boolean(model.busy);
     this.roomCode = model.code ?? '';
 
+    if (waiting || model.phase === 'result') {
+      const id = waiting ? 'room-score' : 'rematch-score';
+      const hasPreset = TARGET_SCORES.some(score => score === model.targetScore);
+      elements[`${id}-options`].hidden = !model.isHost;
+      elements[`${id}-value`].hidden = Boolean(model.isHost && hasPreset);
+      write(elements[`${id}-value`], `${model.targetScore} 分制`);
+      for (const score of TARGET_SCORES) {
+        elements[`${id}-${score}`].setAttribute('aria-pressed', String(model.targetScore === score));
+      }
+    }
     if (waiting) {
       write(elements['room-note'], model.status ?? (model.players === 2 ? '双方准备后开始对战' : '把邀请码发给对手'));
       write(elements['room-code'], this.roomCode);
+      write(elements['your-label'], model.isHost ? '你（房主）' : '你');
+      write(elements['other-label'], model.isHost ? '对手' : '对手（房主）');
       write(elements['your-ready'], model.isReady ? '已准备' : '待准备');
       write(elements['other-ready'], model.players !== 2 ? '等待加入' : model.otherReady ? '已准备' : '待准备');
       write(elements['ready-room'], model.isReady ? '取消准备' : '准备');
@@ -501,7 +533,8 @@ export class GameUI {
     const elements = this.elements;
     write(elements['your-score'], String(model.score ?? 0));
     write(elements['opponent-score'], String(model.opponentScore ?? 0));
-    write(elements['round-number'], `第 ${model.round ?? 1} 回合`);
+    const rule = model.targetScore ? ` · ${model.targetScore} 分制` : '';
+    write(elements['round-number'], `第 ${model.round ?? 1} 回合${rule}`);
     write(elements['round-time'], formatTime(model.time ?? 0));
     const health = Math.max(0, Math.min(100, model.health ?? 100));
     write(elements['hud-health'], String(Math.ceil(health)));

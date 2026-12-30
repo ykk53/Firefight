@@ -290,7 +290,7 @@ function connect(message: Entry) {
 
   const timeout = window.setTimeout(() => {
     if (socket === connection && opening) connection.close();
-  }, 6000);
+  }, 30000);
 
   connection.addEventListener('open', () => {
     if (socket === connection) send(message);

@@ -78,7 +78,7 @@ const ui = new GameUI({
   practicePanel: (open) => setPracticePanel(open),
   practiceTuning: (tuning) => applyPracticeTuning(tuning),
   resetPractice: () => resetPractice(),
-});
+}, import.meta.env.VITE_PRACTICE_ONLY === 'true');
 const input = new GameInput(ui, () => setMenu(true), sendTriggerChange);
 input.touch = touch;
 input.sensitivity = settings.sensitivity;

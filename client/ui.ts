@@ -100,7 +100,7 @@ const template = `
     </header>
     <main id="home-panel" class="home-panel">
       <h1 class="title" aria-label="Firefight"><span>FIRE</span><span>FIGHT</span></h1>
-      <p class="subtitle">1V1</p>
+      <p id="home-subtitle" class="subtitle">1V1</p>
       <div class="room-actions">
         <button id="create-room" class="primary-button" type="button">创建房间 <span aria-hidden="true">↗</span></button>
         <form id="join-room" class="join-form">
@@ -289,10 +289,15 @@ export class GameUI {
   private noticeTimer = 0;
   private hitTimer = 0;
 
-  constructor(private readonly actions: UIActions) {
+  constructor(private readonly actions: UIActions, practiceOnly = false) {
     const app = node('app');
     app.innerHTML = template;
     this.elements = Object.fromEntries(Array.from(app.querySelectorAll<HTMLElement>('[id]'), element => [element.id, element]));
+    if (practiceOnly) {
+      this.elements['home-subtitle'].textContent = '单人试玩';
+      this.elements['create-room'].hidden = true;
+      this.elements['join-room'].hidden = true;
+    }
     this.canvas = node('game-canvas');
     this.touchMove = node('touch-move');
     this.touchStick = node('touch-stick');
